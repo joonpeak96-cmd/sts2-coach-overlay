@@ -1,0 +1,11 @@
+{
+  "id": "SpireCoachTelemetry",
+  "name": "Spire Coach Live Telemetry",
+  "author": "Spire Coach Contributors",
+  "version": "1.0.0",
+  "description": "Read-only companion mod that atomically exports live Slay the Spire 2 combat state (hand, piles, energy, enemy intents, card rewards) to spire_coach_live.json for Spire Coach.",
+  "affects_gameplay": false,
+  "has_pck": false,
+  "has_dll": true,
+  "dependencies": []
+}

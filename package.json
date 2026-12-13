@@ -1,0 +1,44 @@
+{
+  "name": "sts2-coach-overlay",
+  "version": "1.0.0",
+  "description": "Spire Coach — Cross-platform Slay the Spire 2 coaching overlay, live save watcher, combat math & hypergeometric draw calculator, bestiary, and run-history analyzer.",
+  "main": "electron/main.mjs",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "build:standalone": "npm run build && node scripts/build-standalone-html.mjs",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "sync:codex": "node scripts/sync-codex.mjs",
+    "bridge": "node server/bridge.mjs",
+    "overlay": "electron electron/main.mjs",
+    "overlay:dev": "node -e \"import('node:child_process').then(({spawn})=>{const v=spawn('npx',['vite'],{stdio:'inherit',shell:true});const e=spawn('npx',['electron','electron/main.mjs'],{stdio:'inherit',shell:true,env:{...process.env,VITE_DEV_SERVER_URL:'http://localhost:5173'}});e.on('exit',()=>{v.kill();process.exit(0);});})\""
+  },
+  "keywords": [
+    "slay-the-spire-2",
+    "sts2",
+    "overlay",
+    "electron",
+    "coaching",
+    "deckbuilder",
+    "hypergeometric"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "electron": "^35.2.1",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.3"
+  }
+}
