@@ -13,9 +13,10 @@ import {
   Coins,
   Heart,
   Layers,
+  X,
 } from 'lucide-react';
 import { DEMO_PRESETS } from '../data/presets';
-import type { OverlayWindowState, RunState } from '../types/run';
+import type { OverlayMode, OverlayWindowState, RunState } from '../types/run';
 import { formatDisplayName } from '../utils/formatText';
 
 interface TopBarProps {
@@ -26,13 +27,14 @@ interface TopBarProps {
   onSyncCodex: () => void;
   isSyncingCodex: boolean;
   codexSyncedAt: string;
-  compactMode: boolean;
-  onToggleCompact: () => void;
+  overlayMode: OverlayMode;
+  onSetOverlayMode: (mode: OverlayMode) => void;
   opacity: number;
   onChangeOpacity: (value: number) => void;
   overlayState: OverlayWindowState | null;
   onToggleClickThrough: () => void;
   onHideOverlay: () => void;
+  onCloseOverlay: () => void;
   bridgeStatus: 'off' | 'connecting' | 'connected' | 'electron';
 }
 
@@ -44,15 +46,17 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSyncCodex,
   isSyncingCodex,
   codexSyncedAt,
-  compactMode,
-  onToggleCompact,
+  overlayMode,
+  onSetOverlayMode,
   opacity,
   onChangeOpacity,
   overlayState,
   onToggleClickThrough,
   onHideOverlay,
+  onCloseOverlay,
   bridgeStatus,
 }) => {
+  const compactMode = overlayMode !== 'expanded';
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const hpRatio = run.maxHp > 0 ? run.currentHp / run.maxHp : 1;
   const isElectron = Boolean(window.spireCoach?.isElectron);
@@ -67,17 +71,21 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   return (
     <>
-      <header className="top-bar">
+      <header className={`top-bar ${compactMode ? 'top-bar-compact' : ''}`}>
         <div className="top-bar-left">
           <div className="brand-mark">
             <div className="brand-crest" aria-hidden="true">
-              <Compass size={16} />
+              <Compass size={compactMode ? 13 : 16} />
             </div>
             <div>
-              <h1 className="brand-title">SPIRE COACH</h1>
-              <div className="brand-sub">
-                Slay the Spire 2 Overlay · Codex {syncedDateLabel}
-              </div>
+              <h1 className="brand-title" style={compactMode ? { fontSize: 13 } : undefined}>
+                SPIRE COACH
+              </h1>
+              {!compactMode && (
+                <div className="brand-sub">
+                  Slay the Spire 2 Overlay · Codex {syncedDateLabel}
+                </div>
+              )}
             </div>
           </div>
 
@@ -140,13 +148,14 @@ export const TopBar: React.FC<TopBarProps> = ({
           <label
             className="metric-pill"
             title="Adjust overlay opacity"
-            style={{ cursor: 'pointer' }}
+            style={{ cursor: 'pointer', padding: compactMode ? '2px 6px' : undefined }}
           >
-            <span>Opacity</span>
+            {!compactMode && <span>Opacity</span>}
             <input
               type="range"
               className="range-slider"
-              min={0.35}
+              style={compactMode ? { width: 52 } : undefined}
+              min={0.25}
               max={1}
               step={0.05}
               value={opacity}
@@ -163,8 +172,8 @@ export const TopBar: React.FC<TopBarProps> = ({
                 onClick={onToggleClickThrough}
                 title="Click-through lock (Ctrl/Cmd+Shift+L)"
               >
-                {overlayState?.clickThrough ? <Lock size={13} /> : <Unlock size={13} />}
-                {overlayState?.clickThrough ? 'Locked' : 'Lock'}
+                {overlayState?.clickThrough ? <Lock size={12} /> : <Unlock size={12} />}
+                {!compactMode && (overlayState?.clickThrough ? 'Locked' : 'Lock')}
               </button>
               <button
                 type="button"
@@ -172,20 +181,33 @@ export const TopBar: React.FC<TopBarProps> = ({
                 onClick={onHideOverlay}
                 title="Hide overlay (Ctrl/Cmd+Shift+O)"
               >
-                <EyeOff size={13} />
+                <EyeOff size={12} />
               </button>
             </>
           )}
 
-          <button
-            type="button"
-            className={`btn btn-sm ${compactMode ? 'btn-active' : ''}`}
-            onClick={onToggleCompact}
-            title="Toggle Compact HUD"
-          >
-            {compactMode ? <Maximize2 size={13} /> : <Minimize2 size={13} />}
-            {compactMode ? 'Expand' : 'Compact HUD'}
-          </button>
+          {!compactMode && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => onSetOverlayMode('compact')}
+              title="Switch to slim Compact HUD"
+            >
+              <Minimize2 size={13} />
+              Compact HUD
+            </button>
+          )}
+
+          {isElectron && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={onCloseOverlay}
+              title="Close Spire Coach"
+            >
+              <X size={12} />
+            </button>
+          )}
         </div>
       </header>
 

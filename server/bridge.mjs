@@ -6,11 +6,42 @@
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  analyzeScreenWithOllama,
+  askOllamaCoach,
+  getOllamaStatus,
+  startOllamaServer,
+} from './ollamaClient.mjs';
 import { SaveWatcher } from './saveWatcher.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const DEFAULT_PORT = Number(process.env.SPIRE_COACH_PORT || 43821);
 const DEFAULT_HOST = process.env.SPIRE_COACH_HOST || '127.0.0.1';
+
+function readJsonBody(req, maxBytes = 12 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error('Payload too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        const text = Buffer.concat(chunks).toString('utf8');
+        resolve(text ? JSON.parse(text) : {});
+      } catch {
+        reject(new Error('Invalid JSON payload'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
 
 function setCorsHeaders(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -80,6 +111,62 @@ export function startBridgeServer(options = {}) {
       watcher.rescan();
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify(watcher.getState()));
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/ollama/status') {
+      const baseUrl = url.searchParams.get('baseUrl') || undefined;
+      getOllamaStatus(baseUrl)
+        .then((status) => {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify(status));
+        })
+        .catch((err) => {
+          res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ available: false, error: err?.message || 'Status check failed' }));
+        });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/ollama/start') {
+      readJsonBody(req)
+        .then((body) => startOllamaServer(body.baseUrl))
+        .then((status) => {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify(status));
+        })
+        .catch((err) => {
+          res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ available: false, error: err?.message || 'Start failed' }));
+        });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/ollama/analyze-image') {
+      readJsonBody(req)
+        .then((body) => analyzeScreenWithOllama(body))
+        .then((result) => {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify(result));
+        })
+        .catch((err) => {
+          res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: err?.message || 'Ollama vision analysis failed' }));
+        });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/ollama/ask') {
+      readJsonBody(req)
+        .then((body) => askOllamaCoach(body))
+        .then((result) => {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify(result));
+        })
+        .catch((err) => {
+          res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: err?.message || 'Ollama coach request failed' }));
+        });
       return;
     }
 

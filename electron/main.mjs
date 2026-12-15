@@ -1,13 +1,23 @@
 /**
  * Frameless, Transparent, Always-On-Top Electron Overlay for Spire Coach.
  *
+ * Defaults to a slim, non-blocking Compact HUD docked in the top-right corner
+ * so it never covers your hand, enemies, or card rewards.
+ *
  * Global Hotkeys:
  *  - Ctrl/Cmd+Shift+O : Show / Hide overlay
  *  - Ctrl/Cmd+Shift+L : Toggle click-through lock via setIgnoreMouseEvents(true, { forward: true })
+ *  - Ctrl/Cmd+Shift+S : Scan Slay the Spire 2 screen with local Ollama vision model
  */
-import { app, BrowserWindow, globalShortcut, ipcMain, screen } from 'electron';
+import { app, BrowserWindow, desktopCapturer, globalShortcut, ipcMain, screen } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  analyzeScreenWithOllama,
+  askOllamaCoach,
+  getOllamaStatus,
+  startOllamaServer,
+} from '../server/ollamaClient.mjs';
 import { SaveWatcher } from '../server/saveWatcher.mjs';
 import { startBridgeServer } from '../server/bridge.mjs';
 
@@ -19,18 +29,38 @@ let mainWindow = null;
 let saveWatcher = null;
 let bridgeHandle = null;
 let isClickThrough = false;
-let isCompact = false;
-let currentOpacity = 0.96;
+let overlayMode = 'compact'; // 'mini' | 'compact' | 'expanded'
+let dockSide = 'right'; // 'left' | 'right'
+let currentOpacity = 0.88;
 
-const EXPANDED_SIZE = { width: 1120, height: 780 };
-const COMPACT_SIZE = { width: 420, height: 245 };
+const MODE_SIZES = {
+  mini: { width: 324, height: 48 },
+  compact: { width: 344, height: 416 },
+  expanded: { width: 1060, height: 700 },
+};
+
+function positionWindowForMode(mode = overlayMode, side = dockSide) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const display = screen.getPrimaryDisplay();
+  const { width: screenWidth, height: screenHeight } = display.workAreaSize;
+  const target = MODE_SIZES[mode] || MODE_SIZES.compact;
+  const w = Math.min(target.width, screenWidth - 24);
+  const h = Math.min(target.height, screenHeight - 24);
+  const margin = 14;
+  const x = side === 'left' ? margin : Math.max(margin, screenWidth - w - margin);
+  const y = margin;
+
+  mainWindow.setBounds({ x, y, width: w, height: h }, true);
+}
 
 function syncOverlayState() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   mainWindow.webContents.send('overlay:state', {
     clickThrough: isClickThrough,
     opacity: currentOpacity,
-    compact: isCompact,
+    compact: overlayMode !== 'expanded',
+    mode: overlayMode,
+    dock: dockSide,
     visible: mainWindow.isVisible(),
   });
 }
@@ -54,31 +84,41 @@ function toggleVisibility() {
   syncOverlayState();
 }
 
-function setCompactMode(compact) {
-  isCompact = Boolean(compact);
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  const target = isCompact ? COMPACT_SIZE : EXPANDED_SIZE;
-  mainWindow.setSize(target.width, target.height, true);
+function setOverlayMode(nextMode) {
+  const valid = nextMode === 'mini' || nextMode === 'compact' || nextMode === 'expanded'
+    ? nextMode
+    : 'compact';
+  overlayMode = valid;
+  positionWindowForMode(overlayMode, dockSide);
   syncOverlayState();
+  return overlayMode;
+}
+
+function setDockSide(nextSide) {
+  dockSide = nextSide === 'left' ? 'left' : 'right';
+  positionWindowForMode(overlayMode, dockSide);
+  syncOverlayState();
+  return dockSide;
 }
 
 function createOverlayWindow() {
   const display = screen.getPrimaryDisplay();
   const { width: screenWidth, height: screenHeight } = display.workAreaSize;
-  const winWidth = Math.min(EXPANDED_SIZE.width, screenWidth - 40);
-  const winHeight = Math.min(EXPANDED_SIZE.height, screenHeight - 40);
+  const initial = MODE_SIZES[overlayMode];
+  const winWidth = Math.min(initial.width, screenWidth - 24);
+  const winHeight = Math.min(initial.height, screenHeight - 24);
 
   mainWindow = new BrowserWindow({
     width: winWidth,
     height: winHeight,
-    x: Math.max(20, screenWidth - winWidth - 20),
-    y: 20,
+    x: Math.max(14, screenWidth - winWidth - 14),
+    y: 14,
     frame: false,
     transparent: true,
     alwaysOnTop: true,
     skipTaskbar: false,
     resizable: true,
-    hasShadow: true,
+    hasShadow: false,
     backgroundColor: '#00000000',
     webPreferences: {
       preload: path.join(__dirname, 'preload.mjs'),
@@ -113,6 +153,58 @@ function createOverlayWindow() {
   });
 }
 
+async function captureGameScreenshot() {
+  // First try capturing the Slay the Spire 2 game window directly so the overlay never obscures it
+  const windowSources = await desktopCapturer.getSources({
+    types: ['window'],
+    thumbnailSize: { width: 1280, height: 720 },
+  });
+
+  const sts2Window = windowSources.find(
+    (s) =>
+      /slay\s*the\s*spire/i.test(s.name || '') &&
+      !/spire\s*coach/i.test(s.name || '') &&
+      !s.thumbnail.isEmpty(),
+  );
+
+  if (sts2Window) {
+    const jpeg = sts2Window.thumbnail.toJPEG(82);
+    return {
+      sourceName: sts2Window.name,
+      captureType: 'window',
+      imageBase64: jpeg.toString('base64'),
+    };
+  }
+
+  // Fallback to primary display screen; briefly make overlay invisible so it doesn't capture itself
+  const wasVisible = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible());
+  if (wasVisible && mainWindow) {
+    mainWindow.setOpacity(0);
+    await new Promise((r) => setTimeout(r, 75));
+  }
+
+  try {
+    const screenSources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: { width: 1280, height: 720 },
+    });
+    const primary = screenSources[0];
+    if (!primary || primary.thumbnail.isEmpty()) {
+      throw new Error('Could not capture screen image');
+    }
+    const jpeg = primary.thumbnail.toJPEG(80);
+    return {
+      sourceName: primary.name || 'Primary Display',
+      captureType: 'screen',
+      imageBase64: jpeg.toString('base64'),
+    };
+  } finally {
+    if (wasVisible && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setOpacity(currentOpacity);
+    }
+  }
+}
+
 function registerShortcuts() {
   globalShortcut.register('CommandOrControl+Shift+O', () => {
     toggleVisibility();
@@ -121,18 +213,29 @@ function registerShortcuts() {
   globalShortcut.register('CommandOrControl+Shift+L', () => {
     setClickThrough(!isClickThrough);
   });
+
+  globalShortcut.register('CommandOrControl+Shift+S', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (!mainWindow.isVisible()) {
+        mainWindow.showInactive();
+      }
+      mainWindow.webContents.send('ollama:hotkey-scan');
+    }
+  });
 }
 
 function registerIpc() {
   ipcMain.handle('overlay:get-state', () => ({
     clickThrough: isClickThrough,
     opacity: currentOpacity,
-    compact: isCompact,
+    compact: overlayMode !== 'expanded',
+    mode: overlayMode,
+    dock: dockSide,
     visible: mainWindow ? mainWindow.isVisible() : false,
   }));
 
   ipcMain.handle('overlay:set-opacity', (_event, value) => {
-    const clamped = Math.max(0.3, Math.min(1, Number(value) || 0.95));
+    const clamped = Math.max(0.25, Math.min(1, Number(value) || 0.88));
     currentOpacity = clamped;
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.setOpacity(clamped);
@@ -147,13 +250,21 @@ function registerIpc() {
   });
 
   ipcMain.handle('overlay:set-compact', (_event, compact) => {
-    setCompactMode(compact);
-    return isCompact;
+    setOverlayMode(compact ? 'compact' : 'expanded');
+    return overlayMode !== 'expanded';
   });
+
+  ipcMain.handle('overlay:set-mode', (_event, mode) => setOverlayMode(mode));
+
+  ipcMain.handle('overlay:set-dock', (_event, side) => setDockSide(side));
 
   ipcMain.handle('overlay:toggle-visibility', () => {
     toggleVisibility();
     return mainWindow ? mainWindow.isVisible() : false;
+  });
+
+  ipcMain.handle('overlay:close', () => {
+    app.quit();
   });
 
   ipcMain.handle('saves:get-state', () => (saveWatcher ? saveWatcher.getState() : null));
@@ -163,18 +274,44 @@ function registerIpc() {
     saveWatcher.rescan();
     return saveWatcher.getState();
   });
+
+  ipcMain.handle('ollama:status', async (_event, baseUrl) => {
+    return getOllamaStatus(baseUrl);
+  });
+
+  ipcMain.handle('ollama:start', async (_event, baseUrl) => {
+    return startOllamaServer(baseUrl);
+  });
+
+  ipcMain.handle('ollama:scan-screen', async (_event, payload = {}) => {
+    const capture = await captureGameScreenshot();
+    const analysis = await analyzeScreenWithOllama({
+      imageBase64: capture.imageBase64,
+      model: payload.model,
+      runContext: payload.runContext,
+      baseUrl: payload.baseUrl,
+    });
+    return {
+      ...analysis,
+      sourceName: capture.sourceName,
+      captureType: capture.captureType,
+    };
+  });
+
+  ipcMain.handle('ollama:ask', async (_event, payload = {}) => {
+    return askOllamaCoach(payload);
+  });
 }
 
 app.whenReady().then(() => {
   saveWatcher = new SaveWatcher();
   saveWatcher.start();
 
-  // Also expose read-only HTTP bridge for optional second-monitor web access
   if (process.env.SPIRE_COACH_DISABLE_BRIDGE !== '1') {
     try {
       bridgeHandle = startBridgeServer({ watcher: saveWatcher });
     } catch {
-      // Port may already be in use by a standalone bridge instance; IPC still works
+      // Port may already be in use; IPC still works
     }
   }
 

@@ -170,7 +170,12 @@ function parseMapPointHistory(rawHistory: unknown): {
   return { points, totalFloor: floorCounter, lastEncounterId };
 }
 
-function resolveActFromSave(root: AnyRecord): { actId: string; actNumber: number; bossEncounterId: string | null } {
+function resolveActFromSave(root: AnyRecord): {
+  actId: string;
+  actNumber: number;
+  bossEncounterId: string | null;
+  ancientId: string | null;
+} {
   const acts = asArray(root.acts);
   const currentActIndex = Math.max(0, asNumber(root.current_act_index ?? root.act_index, 0));
   const activeAct = asRecord(acts[currentActIndex]) || asRecord(acts[acts.length - 1]);
@@ -189,10 +194,14 @@ function resolveActFromSave(root: AnyRecord): { actId: string; actNumber: number
   );
   const bossEncounterId = bossRaw ? normalizeSts2Id(bossRaw) : null;
 
+  const ancientRaw = asString(savedRooms?.ancient_id ?? activeAct?.ancient_id);
+  const ancientId = ancientRaw ? normalizeSts2Id(ancientRaw) : null;
+
   return {
     actId,
     actNumber: Math.max(1, currentActIndex + 1, inferActNumber(actId)),
     bossEncounterId,
+    ancientId,
   };
 }
 
@@ -231,8 +240,9 @@ export function parseSts2Save(
     normalizeSts2Id(asString(player.character_id ?? player.character ?? root.character)) ||
     'IRONCLAD';
 
-  const { actId, actNumber, bossEncounterId } = resolveActFromSave(root);
+  const { actId, actNumber, bossEncounterId, ancientId } = resolveActFromSave(root);
   const { points, totalFloor } = parseMapPointHistory(root.map_point_history);
+  const visitedCoordsCount = asArray(root.visited_map_coords).length;
 
   const deck = asArray(player.deck)
     .map((c, idx) => parseCardEntry(c, idx, 'deck'))
@@ -244,6 +254,7 @@ export function parseSts2Save(
   const floor = Math.max(
     asNumber(root.total_floor ?? root.floor ?? root.act_floor, 0),
     totalFloor,
+    visitedCoordsCount,
     1,
   );
 
@@ -272,6 +283,7 @@ export function parseSts2Save(
     potions,
     offeredRewards,
     bossEncounterId,
+    ancientId,
     mapHistory: points,
     liveCombat: null,
     updatedAt: new Date().toISOString(),

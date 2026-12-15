@@ -67,6 +67,7 @@ export interface RunState {
   potions: string[];
   offeredRewards: string[];
   bossEncounterId?: string | null;
+  ancientId?: string | null;
   mapHistory: MapPointSummary[];
   liveCombat?: LiveCombatState | null;
   updatedAt?: string;
@@ -108,10 +109,44 @@ export interface WatcherBridgePayload {
   lastUpdatedAt: string | null;
 }
 
+export type OverlayMode = 'mini' | 'compact' | 'expanded';
+
+export interface OllamaStatus {
+  available: boolean;
+  baseUrl: string;
+  models: string[];
+  visionModel: string;
+  chatModel: string;
+  error: string | null;
+}
+
+export interface OllamaVisionResult {
+  screenType: 'card_reward' | 'combat' | 'shop' | 'campfire' | 'event' | 'ancient' | 'map' | 'unknown';
+  offeredCards: string[];
+  matchedCardIds: string[];
+  handCards: string[];
+  enemyIntentSummary: string;
+  incomingDamage: number;
+  energyRemaining: number | null;
+  playerBlock: number | null;
+  tacticalCall: string;
+  reasoning: string;
+}
+
+export interface OllamaScanReport {
+  timestamp: string;
+  model: string;
+  latencyMs: number;
+  sourceName?: string;
+  vision: OllamaVisionResult;
+}
+
 export interface OverlayWindowState {
   clickThrough: boolean;
   opacity: number;
   compact: boolean;
+  mode?: OverlayMode;
+  dock?: 'left' | 'right';
   visible: boolean;
 }
 
@@ -121,11 +156,39 @@ export interface ElectronSpireCoachAPI {
   setOpacity: (value: number) => Promise<number>;
   setClickThrough: (locked: boolean) => Promise<boolean>;
   setCompact: (compact: boolean) => Promise<boolean>;
+  setMode?: (mode: OverlayMode) => Promise<OverlayMode>;
+  setDock?: (side: 'left' | 'right') => Promise<'left' | 'right'>;
   toggleVisibility: () => Promise<boolean>;
+  closeWindow?: () => Promise<void>;
   getSaveState: () => Promise<WatcherBridgePayload | null>;
   rescanSaves: () => Promise<WatcherBridgePayload | null>;
+  getOllamaStatus?: (baseUrl?: string) => Promise<OllamaStatus>;
+  startOllama?: (baseUrl?: string) => Promise<OllamaStatus>;
+  scanScreenWithOllama?: (payload: {
+    model?: string;
+    runContext: Record<string, unknown>;
+    baseUrl?: string;
+  }) => Promise<{
+    model: string;
+    latencyMs: number;
+    rawContent: string;
+    sourceName?: string;
+    captureType?: string;
+  }>;
+  askOllamaCoach?: (payload: {
+    question: string;
+    model?: string;
+    runContext: Record<string, unknown>;
+    imageBase64?: string | null;
+    baseUrl?: string;
+  }) => Promise<{
+    model: string;
+    latencyMs: number;
+    answer: string;
+  }>;
   onOverlayState: (cb: (state: OverlayWindowState) => void) => () => void;
   onSaveUpdate: (cb: (state: WatcherBridgePayload) => void) => () => void;
+  onOllamaHotkeyScan?: (cb: () => void) => () => void;
 }
 
 declare global {

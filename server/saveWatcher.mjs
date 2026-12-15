@@ -151,8 +151,8 @@ export class SaveWatcher extends EventEmitter {
   constructor(options = {}) {
     super();
     this.customRoots = options.roots || null;
-    this.pollIntervalMs = options.pollIntervalMs ?? 2500;
-    this.debounceMs = options.debounceMs ?? 220;
+    this.pollIntervalMs = options.pollIntervalMs ?? 1000;
+    this.debounceMs = options.debounceMs ?? 180;
     this.maxHistoryFiles = options.maxHistoryFiles ?? 120;
 
     this.watchers = new Map();

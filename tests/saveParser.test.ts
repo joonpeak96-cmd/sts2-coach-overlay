@@ -184,4 +184,45 @@ describe('STS2 Save, Live Telemetry & History Parsers (v14-v16)', () => {
     expect(record!.cardsOfferedCount).toBe(2);
     expect(record!.cardsSkippedCount).toBe(1);
   });
+
+  it('parses STS2 schema v22 saves with visited_map_coords and nested act rooms metadata', () => {
+    const v22Save = {
+      schema_version: 22,
+      ascension: 10,
+      current_act_index: 0,
+      visited_map_coords: [
+        { col: 3, row: 0 },
+        { col: 2, row: 1 },
+        { col: 2, row: 2 },
+      ],
+      acts: [
+        {
+          id: 'ACT.UNDERDOCKS',
+          boss_id: null,
+          rooms: {
+            ancient_id: 'EVENT.NEOW',
+            boss_id: 'ENCOUNTER.WATERFALL_GIANT_BOSS',
+          },
+        },
+      ],
+      players: [
+        {
+          character_id: 'CHARACTER.IRONCLAD',
+          current_hp: 72,
+          max_hp: 80,
+          gold: 134,
+          deck: [{ id: 'CARD.STRIKE_IRONCLAD' }, { id: 'CARD.BASH' }],
+          relics: [{ id: 'RELIC.BURNING_BLOOD' }],
+        },
+      ],
+    };
+
+    const parsed = parseSts2Save(v22Save, 'electron-watcher', 'current_run.save');
+    expect(parsed).not.toBeNull();
+    expect(parsed!.schemaVersion).toBe(22);
+    expect(parsed!.floor).toBe(3);
+    expect(parsed!.actId).toBe('UNDERDOCKS');
+    expect(parsed!.bossEncounterId).toBe('WATERFALL_GIANT_BOSS');
+    expect(parsed!.ancientId).toBe('NEOW');
+  });
 });

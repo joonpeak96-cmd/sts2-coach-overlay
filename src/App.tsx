@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   BookOpen,
+  Bot,
   Calculator,
   Crown,
   Sparkles,
@@ -12,6 +13,11 @@ import { DEMO_PRESETS, SAMPLE_RUN_HISTORY } from './data/presets';
 import { calculateIncomingCombatMath } from './engine/combatMath';
 import { analyzeDeck, evaluateDraftRewards } from './engine/draftEngine';
 import {
+  buildOllamaRunContext,
+  parseOllamaVisionResponse,
+  resolveVisionCards,
+} from './engine/ollamaParser';
+import {
   detectFileKind,
   mergeLiveTelemetry,
   parseHistoryRun,
@@ -20,6 +26,9 @@ import {
 import { evaluateCampfireDecision } from './engine/strategyEngine';
 import type { CodexEncounterStat, CodexScoreEntry, CodexSnapshot } from './types/codex';
 import type {
+  OllamaScanReport,
+  OllamaStatus,
+  OverlayMode,
   OverlayWindowState,
   RunHistoryRecord,
   RunState,
@@ -31,10 +40,11 @@ import { CombatMathTab } from './components/CombatMathTab';
 import { CompactHud } from './components/CompactHud';
 import { DraftCoachTab } from './components/DraftCoachTab';
 import { HistoryTab } from './components/HistoryTab';
+import { OllamaCoachTab } from './components/OllamaCoachTab';
 import { StrategyTab } from './components/StrategyTab';
 import { TopBar } from './components/TopBar';
 
-type TabKey = 'draft' | 'combat' | 'bestiary' | 'strategy' | 'history';
+type TabKey = 'draft' | 'combat' | 'bestiary' | 'strategy' | 'history' | 'ollama';
 
 const TABS: Array<{ key: TabKey; label: string; icon: React.ReactNode }> = [
   { key: 'draft', label: 'Draft & Deck Coach', icon: <Sparkles size={14} /> },
@@ -42,6 +52,7 @@ const TABS: Array<{ key: TabKey; label: string; icon: React.ReactNode }> = [
   { key: 'bestiary', label: 'Bestiary & Threats', icon: <BookOpen size={14} /> },
   { key: 'strategy', label: 'Campfire, Shop & Ancients', icon: <Crown size={14} /> },
   { key: 'history', label: 'Run History & Habits', icon: <Activity size={14} /> },
+  { key: 'ollama', label: 'Ollama Vision & AI', icon: <Bot size={14} /> },
 ];
 
 const INITIAL_CODEX = codexSnapshotRaw as unknown as CodexSnapshot;
@@ -68,14 +79,37 @@ export const App: React.FC = () => {
   const [historyRuns, setHistoryRuns] = useState<RunHistoryRecord[]>(SAMPLE_RUN_HISTORY);
   const [isSampleHistory, setIsSampleHistory] = useState<boolean>(true);
 
-  const [compactMode, setCompactMode] = useState<boolean>(false);
-  const [opacity, setOpacity] = useState<number>(0.96);
+  const [overlayMode, setOverlayMode] = useState<OverlayMode>(
+    isOverlayMode ? 'compact' : 'expanded',
+  );
+  const [dockSide, setDockSide] = useState<'left' | 'right'>('right');
+  const [opacity, setOpacity] = useState<number>(isOverlayMode ? 0.88 : 0.96);
   const [overlayState, setOverlayState] = useState<OverlayWindowState | null>(null);
   const [bridgeStatus, setBridgeStatus] = useState<'off' | 'connecting' | 'connected' | 'electron'>(
     window.spireCoach?.isElectron ? 'electron' : enableBridge ? 'connecting' : 'off',
   );
   const [isSyncingCodex, setIsSyncingCodex] = useState<boolean>(false);
   const [toast, setToast] = useState<string | null>(null);
+
+  // Local Ollama Vision & Coach state
+  const [ollamaStatus, setOllamaStatus] = useState<OllamaStatus>({
+    available: false,
+    baseUrl: 'http://127.0.0.1:11434',
+    models: [],
+    visionModel: 'qwen2.5vl:3b',
+    chatModel: 'qwen2.5:1.5b',
+    error: null,
+  });
+  const [visionModel, setVisionModel] = useState<string>('qwen2.5vl:3b');
+  const [chatModel, setChatModel] = useState<string>('qwen2.5:1.5b');
+  const [isStartingOllama, setIsStartingOllama] = useState<boolean>(false);
+  const [isScanningScreen, setIsScanningScreen] = useState<boolean>(false);
+  const [lastScan, setLastScan] = useState<OllamaScanReport | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [isAskingCoach, setIsAskingCoach] = useState<boolean>(false);
+  const [qaHistory, setQaHistory] = useState<
+    Array<{ question: string; answer: string; model: string; latencyMs: number }>
+  >([]);
 
   useEffect(() => {
     if (isOverlayMode) {
@@ -101,9 +135,9 @@ export const App: React.FC = () => {
             : parsed;
           setRun(merged);
           setActivePresetKey('custom-save');
-          if (merged.offeredRewards.length > 0) {
-            setOfferedCards(merged.offeredRewards.slice(0, 3));
-          }
+          setOfferedCards(
+            merged.offeredRewards.length > 0 ? merged.offeredRewards.slice(0, 3) : [],
+          );
         }
       } else if (payload.liveTelemetryRaw) {
         setRun((prev) => mergeLiveTelemetry(prev, payload.liveTelemetryRaw));
@@ -131,14 +165,16 @@ export const App: React.FC = () => {
     api.getOverlayState().then((st) => {
       setOverlayState(st);
       setOpacity(st.opacity);
-      setCompactMode(st.compact);
+      setOverlayMode(st.mode ?? (st.compact ? 'compact' : 'expanded'));
+      if (st.dock) setDockSide(st.dock);
     });
     api.getSaveState().then((st) => applyWatcherPayload(st, 'electron-watcher'));
 
     const unsubOverlay = api.onOverlayState((st) => {
       setOverlayState(st);
       setOpacity(st.opacity);
-      setCompactMode(st.compact);
+      setOverlayMode(st.mode ?? (st.compact ? 'compact' : 'expanded'));
+      if (st.dock) setDockSide(st.dock);
     });
     const unsubSaves = api.onSaveUpdate((st) => applyWatcherPayload(st, 'electron-watcher'));
 
@@ -338,14 +374,31 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const handleToggleCompact = useCallback(() => {
-    setCompactMode((prev) => {
-      const next = !prev;
-      if (window.spireCoach?.isElectron) {
-        window.spireCoach.setCompact(next);
+  const handleSetOverlayMode = useCallback((nextMode: OverlayMode) => {
+    setOverlayMode(nextMode);
+    if (window.spireCoach?.isElectron) {
+      if (window.spireCoach.setMode) {
+        window.spireCoach.setMode(nextMode);
+      } else {
+        window.spireCoach.setCompact(nextMode !== 'expanded');
+      }
+    }
+  }, []);
+
+  const handleToggleDock = useCallback(() => {
+    setDockSide((prev) => {
+      const next = prev === 'right' ? 'left' : 'right';
+      if (window.spireCoach?.isElectron && window.spireCoach.setDock) {
+        window.spireCoach.setDock(next);
       }
       return next;
     });
+  }, []);
+
+  const handleCloseOverlay = useCallback(() => {
+    if (window.spireCoach?.isElectron && window.spireCoach.closeWindow) {
+      window.spireCoach.closeWindow();
+    }
   }, []);
 
   const handleToggleClickThrough = useCallback(() => {
@@ -370,51 +423,288 @@ export const App: React.FC = () => {
     () => evaluateCampfireDecision(run, codex, analysis),
     [run, codex, analysis],
   );
+
+  // Ollama status refresh (only runs in Electron or when ?bridge=1 is explicitly active)
+  const refreshOllamaStatus = useCallback(async () => {
+    try {
+      let st: OllamaStatus | null = null;
+      if (window.spireCoach?.getOllamaStatus) {
+        st = await window.spireCoach.getOllamaStatus();
+      } else if (enableBridge) {
+        st = (await fetch('http://127.0.0.1:43821/api/ollama/status').then((r) =>
+          r.json(),
+        )) as OllamaStatus;
+      }
+      if (st) {
+        setOllamaStatus(st);
+        if (st.models.length > 0) {
+          setVisionModel((prev) => (st!.models.includes(prev) ? prev : st!.visionModel));
+          setChatModel((prev) => (st!.models.includes(prev) ? prev : st!.chatModel));
+        }
+      }
+      return st;
+    } catch {
+      return null;
+    }
+  }, [enableBridge]);
+
+  useEffect(() => {
+    if (window.spireCoach?.isElectron || enableBridge) {
+      refreshOllamaStatus();
+    }
+  }, [enableBridge, refreshOllamaStatus]);
+
+  const handleStartOllama = useCallback(async () => {
+    setIsStartingOllama(true);
+    setScanError(null);
+    try {
+      let st: OllamaStatus | null = null;
+      if (window.spireCoach?.startOllama) {
+        st = await window.spireCoach.startOllama();
+      } else if (enableBridge) {
+        st = (await fetch('http://127.0.0.1:43821/api/ollama/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        }).then((r) => r.json())) as OllamaStatus;
+      }
+      if (st) {
+        setOllamaStatus(st);
+        if (st.available && st.models.length > 0) {
+          setVisionModel((prev) => (st!.models.includes(prev) ? prev : st!.visionModel));
+          setChatModel((prev) => (st!.models.includes(prev) ? prev : st!.chatModel));
+          setToast(`Ollama online (${st.models.join(', ')})`);
+        } else {
+          setScanError(st.error || 'Could not start Ollama locally');
+        }
+      } else {
+        setScanError('Start Ollama locally or launch via Electron overlay / ?bridge=1');
+      }
+    } finally {
+      setIsStartingOllama(false);
+    }
+  }, [enableBridge]);
+
+  const applyVisionScanPayload = useCallback(
+    (payload: { model: string; latencyMs: number; rawContent: string; sourceName?: string }) => {
+      const parsed = parseOllamaVisionResponse(payload.rawContent);
+      const resolved = resolveVisionCards(parsed, codex, run.characterId);
+      setLastScan({
+        timestamp: new Date().toISOString(),
+        model: payload.model,
+        latencyMs: payload.latencyMs,
+        sourceName: payload.sourceName,
+        vision: resolved,
+      });
+      if (resolved.matchedCardIds.length > 0) {
+        setOfferedCards(resolved.matchedCardIds.slice(0, 3));
+      }
+    },
+    [codex, run.characterId],
+  );
+
+  const handleScanScreen = useCallback(async () => {
+    if (isScanningScreen) return;
+    setIsScanningScreen(true);
+    setScanError(null);
+    try {
+      if (!window.spireCoach?.scanScreenWithOllama) {
+        setScanError('Live window capture requires Electron overlay — paste a screenshot (Ctrl+V) in web mode.');
+        return;
+      }
+
+      // Auto-start local Ollama server if needed before scanning
+      let currentStatus = await refreshOllamaStatus();
+      if (!currentStatus?.available && window.spireCoach.startOllama) {
+        currentStatus = await window.spireCoach.startOllama();
+        if (currentStatus) setOllamaStatus(currentStatus);
+      }
+      if (!currentStatus?.available) {
+        setScanError(currentStatus?.error || 'Ollama is not running on 127.0.0.1:11434');
+        return;
+      }
+
+      const runContext = buildOllamaRunContext(run, codex, analysis, draft);
+      const chosenVision = currentStatus.models.includes(visionModel)
+        ? visionModel
+        : currentStatus.visionModel;
+
+      const result = await window.spireCoach.scanScreenWithOllama({
+        model: chosenVision,
+        runContext,
+      });
+      applyVisionScanPayload(result);
+    } catch (err) {
+      setScanError(err instanceof Error ? err.message : 'Screen scan failed');
+    } finally {
+      setIsScanningScreen(false);
+    }
+  }, [
+    isScanningScreen,
+    refreshOllamaStatus,
+    run,
+    codex,
+    analysis,
+    draft,
+    visionModel,
+    applyVisionScanPayload,
+  ]);
+
+  const handleAnalyzeUploadedImage = useCallback(
+    async (imageBase64: string, sourceName: string) => {
+      if (isScanningScreen) return;
+      setIsScanningScreen(true);
+      setScanError(null);
+      try {
+        const runContext = buildOllamaRunContext(run, codex, analysis, draft);
+        if (enableBridge || window.spireCoach?.isElectron) {
+          const res = await fetch('http://127.0.0.1:43821/api/ollama/analyze-image', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ imageBase64, model: visionModel, runContext }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Vision request failed');
+          applyVisionScanPayload({ ...data, sourceName });
+        } else {
+          setScanError('Launch with Electron overlay or ?bridge=1 to analyze screenshots via local Ollama.');
+        }
+      } catch (err) {
+        setScanError(err instanceof Error ? err.message : 'Image analysis failed');
+      } finally {
+        setIsScanningScreen(false);
+      }
+    },
+    [isScanningScreen, run, codex, analysis, draft, enableBridge, visionModel, applyVisionScanPayload],
+  );
+
+  const handleAskOllamaCoach = useCallback(
+    async (question: string) => {
+      if (isAskingCoach) return;
+      setIsAskingCoach(true);
+      setScanError(null);
+      try {
+        let currentStatus = await refreshOllamaStatus();
+        if (!currentStatus?.available && window.spireCoach?.startOllama) {
+          currentStatus = await window.spireCoach.startOllama();
+          if (currentStatus) setOllamaStatus(currentStatus);
+        }
+
+        const runContext = buildOllamaRunContext(run, codex, analysis, draft);
+        let result: { model: string; latencyMs: number; answer: string };
+
+        if (window.spireCoach?.askOllamaCoach) {
+          result = await window.spireCoach.askOllamaCoach({
+            question,
+            model: chatModel,
+            runContext,
+          });
+        } else if (enableBridge) {
+          const res = await fetch('http://127.0.0.1:43821/api/ollama/ask', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ question, model: chatModel, runContext }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Ollama ask failed');
+          result = data;
+        } else {
+          throw new Error('Launch Electron overlay or open with ?bridge=1 to chat with local Ollama.');
+        }
+
+        setQaHistory((prev) => [
+          { question, answer: result.answer, model: result.model, latencyMs: result.latencyMs },
+          ...prev,
+        ]);
+      } catch (err) {
+        setScanError(err instanceof Error ? err.message : 'Ollama request failed');
+      } finally {
+        setIsAskingCoach(false);
+      }
+    },
+    [isAskingCoach, refreshOllamaStatus, run, codex, analysis, draft, chatModel, enableBridge],
+  );
+
+  // Listen to Electron global hotkey Ctrl/Cmd+Shift+S
+  useEffect(() => {
+    const api = window.spireCoach;
+    if (!api?.onOllamaHotkeyScan) return;
+    return api.onOllamaHotkeyScan(() => {
+      handleScanScreen();
+    });
+  }, [handleScanScreen]);
   const liveIncoming = useMemo(() => {
     const live = run.liveCombat;
-    if (!live?.active || live.enemies.length === 0) return null;
-    const vuln = live.playerPowers.some((p) => p.id === 'VULNERABLE' && p.amount > 0);
-    return calculateIncomingCombatMath(
-      live.enemies.map((e, i) => ({
-        id: `hud-e-${i}`,
-        label: e.name,
-        baseDamage: e.intentDamage,
-        hits: e.intentHits,
-        enemyStrength: e.powers.find((p) => p.id === 'STRENGTH')?.amount ?? 0,
-        enemyWeak: e.powers.some((p) => p.id === 'WEAK' && p.amount > 0),
-        playerVulnerable: vuln,
-      })),
-      run.currentHp,
-      live.playerBlock,
-    );
-  }, [run.liveCombat, run.currentHp]);
+    if (live?.active && live.enemies.length > 0) {
+      const vuln = live.playerPowers.some((p) => p.id === 'VULNERABLE' && p.amount > 0);
+      return calculateIncomingCombatMath(
+        live.enemies.map((e, i) => ({
+          id: `hud-e-${i}`,
+          label: e.name,
+          baseDamage: e.intentDamage,
+          hits: e.intentHits,
+          enemyStrength: e.powers.find((p) => p.id === 'STRENGTH')?.amount ?? 0,
+          enemyWeak: e.powers.some((p) => p.id === 'WEAK' && p.amount > 0),
+          playerVulnerable: vuln,
+        })),
+        run.currentHp,
+        live.playerBlock,
+      );
+    }
+
+    if (lastScan && lastScan.vision.incomingDamage > 0) {
+      return calculateIncomingCombatMath(
+        [
+          {
+            id: 'ollama-scan-incoming',
+            label: lastScan.vision.enemyIntentSummary || 'Visible Enemy Intent',
+            baseDamage: lastScan.vision.incomingDamage,
+            hits: 1,
+            enemyStrength: 0,
+            enemyWeak: false,
+            playerVulnerable: false,
+          },
+        ],
+        run.currentHp,
+        lastScan.vision.playerBlock ?? 0,
+      );
+    }
+
+    return null;
+  }, [run.liveCombat, run.currentHp, lastScan]);
+
+  const isCompactView = overlayMode !== 'expanded';
+  const hasOfferedCards = offeredCards.some((c) => Boolean(c));
 
   return (
     <div
       className={`app-shell ${isOverlayMode ? 'is-overlay' : ''} ${
-        compactMode ? 'is-compact' : ''
-      }`}
+        isCompactView ? 'is-compact' : ''
+      } ${overlayMode === 'mini' ? 'is-mini' : ''}`}
       style={!window.spireCoach?.isElectron ? { opacity } : undefined}
     >
-      <TopBar
-        run={run}
-        activePresetKey={activePresetKey}
-        onSelectPreset={handleSelectPreset}
-        onUploadFiles={handleUploadFiles}
-        onSyncCodex={handleSyncCodex}
-        isSyncingCodex={isSyncingCodex}
-        codexSyncedAt={codexSnapshot.syncedAt}
-        compactMode={compactMode}
-        onToggleCompact={handleToggleCompact}
-        opacity={opacity}
-        onChangeOpacity={handleChangeOpacity}
-        overlayState={overlayState}
-        onToggleClickThrough={handleToggleClickThrough}
-        onHideOverlay={handleHideOverlay}
-        bridgeStatus={bridgeStatus}
-      />
+      {overlayMode !== 'mini' && (
+        <TopBar
+          run={run}
+          activePresetKey={activePresetKey}
+          onSelectPreset={handleSelectPreset}
+          onUploadFiles={handleUploadFiles}
+          onSyncCodex={handleSyncCodex}
+          isSyncingCodex={isSyncingCodex}
+          codexSyncedAt={codexSnapshot.syncedAt}
+          overlayMode={overlayMode}
+          onSetOverlayMode={handleSetOverlayMode}
+          opacity={opacity}
+          onChangeOpacity={handleChangeOpacity}
+          overlayState={overlayState}
+          onToggleClickThrough={handleToggleClickThrough}
+          onHideOverlay={handleHideOverlay}
+          onCloseOverlay={handleCloseOverlay}
+          bridgeStatus={bridgeStatus}
+        />
+      )}
 
-      {toast && !compactMode && (
+      {toast && !isCompactView && (
         <div className="status-toast" role="status">
           <span>{toast}</span>
           <button
@@ -428,14 +718,25 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {compactMode ? (
+      {isCompactView ? (
         <CompactHud
           run={run}
+          mode={overlayMode}
+          dock={dockSide}
           analysis={analysis}
           draft={draft}
           campfire={campfire}
           liveIncoming={liveIncoming}
-          onExpand={handleToggleCompact}
+          hasOfferedCards={hasOfferedCards}
+          ollamaStatus={ollamaStatus}
+          isScanning={isScanningScreen}
+          lastScan={lastScan}
+          scanError={scanError}
+          onScanScreen={handleScanScreen}
+          onSetMode={handleSetOverlayMode}
+          onToggleDock={handleToggleDock}
+          onOpenFullPanel={() => handleSetOverlayMode('expanded')}
+          onClose={handleCloseOverlay}
         />
       ) : (
         <>
@@ -488,6 +789,31 @@ export const App: React.FC = () => {
                   setHistoryRuns(SAMPLE_RUN_HISTORY);
                   setIsSampleHistory(true);
                 }}
+              />
+            )}
+
+            {activeTab === 'ollama' && (
+              <OllamaCoachTab
+                run={run}
+                codex={codex}
+                draft={draft}
+                ollamaStatus={ollamaStatus}
+                visionModel={visionModel}
+                chatModel={chatModel}
+                onChangeVisionModel={setVisionModel}
+                onChangeChatModel={setChatModel}
+                onRefreshStatus={refreshOllamaStatus}
+                onStartOllama={handleStartOllama}
+                isStartingOllama={isStartingOllama}
+                isScanning={isScanningScreen}
+                lastScan={lastScan}
+                scanError={scanError}
+                onScanScreen={handleScanScreen}
+                onAnalyzeUploadedImage={handleAnalyzeUploadedImage}
+                onAskCoach={handleAskOllamaCoach}
+                isAsking={isAskingCoach}
+                qaHistory={qaHistory}
+                onOpenDraftTab={() => setActiveTab('draft')}
               />
             )}
           </main>

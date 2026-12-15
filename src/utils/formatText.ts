@@ -42,9 +42,9 @@ export function normalizeSts2Id(raw: string | null | undefined): string {
   if (!raw || typeof raw !== 'string') return '';
   let cleaned = raw.trim();
 
-  // Strip known STS2 v14-v16 namespace prefixes
+  // Strip known STS2 v14-v22 namespace prefixes
   cleaned = cleaned.replace(
-    /^(?:CARD|RELIC|POTION|CHARACTER|ENCOUNTER|ENCHANTMENT|MONSTER|POWER|ACT|ANCIENT)\./i,
+    /^(?:CARD|RELIC|POTION|CHARACTER|ENCOUNTER|ENCHANTMENT|MONSTER|POWER|ACT|ANCIENT|EVENT)\./i,
     '',
   );
 

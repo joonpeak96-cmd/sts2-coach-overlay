@@ -35,7 +35,7 @@ if not exist "%~dp0dist\index.html" (
   )
 )
 
-echo [Spire Coach] Launching Always-On-Top Overlay...
-echo Hotkeys: Ctrl+Shift+O (Show/Hide) ^| Ctrl+Shift+L (Click-Through Lock)
+echo [Spire Coach] Launching Always-On-Top Slim Overlay...
+echo Hotkeys: Ctrl+Shift+S (Ollama Scan Screen) ^| Ctrl+Shift+O (Show/Hide) ^| Ctrl+Shift+L (Click-Through Lock)
 start "" "%~dp0node_modules\electron\dist\electron.exe" "%~dp0electron\main.mjs"
 exit /b 0
