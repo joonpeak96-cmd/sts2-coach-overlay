@@ -12,7 +12,12 @@
 import { app, BrowserWindow, desktopCapturer, globalShortcut, ipcMain, screen } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isNativeOcrSupported, runNativeOcrOnBase64 } from '../server/ocrEngine.mjs';
+import {
+  isNativeOcrSupported,
+  runNativeOcrOnBase64,
+  shutdownOcrWorker,
+  warmupNativeOcr,
+} from '../server/ocrEngine.mjs';
 import {
   analyzeScreenWithOllama,
   askOllamaCoach,
@@ -121,12 +126,15 @@ function createOverlayWindow() {
     skipTaskbar: false,
     resizable: true,
     hasShadow: false,
+    paintWhenInitiallyHidden: false,
     backgroundColor: '#00000000',
     webPreferences: {
       preload: path.join(__dirname, 'preload.mjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      backgroundThrottling: true,
+      spellcheck: false,
     },
   });
 
@@ -155,11 +163,15 @@ function createOverlayWindow() {
   });
 }
 
-async function captureGameScreenshot() {
+async function captureGameScreenshot(preferCompactSize = true) {
+  const thumbSize = preferCompactSize
+    ? { width: 1024, height: 576 }
+    : { width: 1280, height: 720 };
+
   // First try capturing the Slay the Spire 2 game window directly so the overlay never obscures it
   const windowSources = await desktopCapturer.getSources({
     types: ['window'],
-    thumbnailSize: { width: 1280, height: 720 },
+    thumbnailSize: thumbSize,
   });
 
   const sts2Window = windowSources.find(
@@ -170,7 +182,7 @@ async function captureGameScreenshot() {
   );
 
   if (sts2Window) {
-    const jpeg = sts2Window.thumbnail.toJPEG(82);
+    const jpeg = sts2Window.thumbnail.toJPEG(78);
     return {
       sourceName: sts2Window.name,
       captureType: 'window',
@@ -182,19 +194,19 @@ async function captureGameScreenshot() {
   const wasVisible = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible());
   if (wasVisible && mainWindow) {
     mainWindow.setOpacity(0);
-    await new Promise((r) => setTimeout(r, 75));
+    await new Promise((r) => setTimeout(r, 60));
   }
 
   try {
     const screenSources = await desktopCapturer.getSources({
       types: ['screen'],
-      thumbnailSize: { width: 1280, height: 720 },
+      thumbnailSize: thumbSize,
     });
     const primary = screenSources[0];
     if (!primary || primary.thumbnail.isEmpty()) {
       throw new Error('Could not capture screen image');
     }
-    const jpeg = primary.thumbnail.toJPEG(80);
+    const jpeg = primary.thumbnail.toJPEG(78);
     return {
       sourceName: primary.name || 'Primary Display',
       captureType: 'screen',
@@ -360,6 +372,14 @@ app.whenReady().then(() => {
   createOverlayWindow();
   registerShortcuts();
 
+  // Warm up persistent Windows OCR worker quietly after UI renders so first scan runs in ~120ms
+  if (isNativeOcrSupported()) {
+    const warmupTimer = setTimeout(() => {
+      warmupNativeOcr().catch(() => {});
+    }, 1500);
+    if (warmupTimer.unref) warmupTimer.unref();
+  }
+
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createOverlayWindow();
@@ -369,6 +389,7 @@ app.whenReady().then(() => {
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
+  shutdownOcrWorker();
   if (bridgeHandle) {
     bridgeHandle.close().catch(() => {});
   }

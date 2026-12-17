@@ -16,4 +16,6 @@ export interface NativeOcrResult {
 }
 
 export function isNativeOcrSupported(platform?: string): boolean;
+export function warmupNativeOcr(): Promise<boolean>;
+export function shutdownOcrWorker(): void;
 export function runNativeOcrOnBase64(imageBase64: string): Promise<NativeOcrResult>;

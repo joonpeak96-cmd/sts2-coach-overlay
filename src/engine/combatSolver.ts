@@ -503,14 +503,20 @@ export function solveCombatTurn(
     drawValue: 0,
   };
 
-  let frontier: SimState[] = [initialState];
-  const allCandidates: SimState[] = [initialState];
+  interface ScoredNode {
+    state: SimState;
+    evalRes: ReturnType<typeof evaluateState>;
+  }
+
+  const initialEval = evaluateState(initialState, player.maxHp, enemies.length);
+  let frontier: ScoredNode[] = [{ state: initialState, evalRes: initialEval }];
+  const allCandidates: ScoredNode[] = [{ state: initialState, evalRes: initialEval }];
   let statesExplored = 1;
 
   for (let depth = 0; depth < maxDepth; depth += 1) {
-    const nextMap = new Map<string, SimState>();
+    const nextMap = new Map<string, ScoredNode>();
 
-    for (const state of frontier) {
+    for (const { state } of frontier) {
       // Stop expanding if all enemies are already dead
       if (state.enemies.length > 0 && state.enemies.every((e) => e.hp <= 0)) {
         continue;
@@ -520,10 +526,17 @@ export function solveCombatTurn(
         .map((e, idx) => (e.hp > 0 ? idx : -1))
         .filter((idx) => idx >= 0);
 
+      // Symmetry pruning: never branch separately on identical unplayed card copies in the same step
+      const triedActionSigs = new Set<string>();
+
       for (let i = 0; i < actions.length; i += 1) {
         if ((state.playedMask & (1 << i)) !== 0) continue;
         const act = actions[i];
         if (act.unplayable) continue;
+
+        const actionSig = `${act.id}:${act.name}:${act.cost}`;
+        if (triedActionSigs.has(actionSig)) continue;
+        triedActionSigs.add(actionSig);
 
         const needsSingleTarget =
           !act.aoe && (act.damage > 0 || act.applyVulnerable > 0 || act.applyWeak > 0 || act.applyPoison > 0);
@@ -535,17 +548,14 @@ export function solveCombatTurn(
           if (!next) continue;
           statesExplored += 1;
 
+          const nextEval = evaluateState(next, player.maxHp, enemies.length);
           const key = `${next.playedMask}|${next.energy}|${next.playerBlock}|${next.playerStrength}|${next.enemies
             .map((e) => `${e.hp}:${e.vulnerable ? 1 : 0}:${e.weak ? 1 : 0}`)
             .join(',')}`;
 
           const existing = nextMap.get(key);
-          if (
-            !existing ||
-            evaluateState(next, player.maxHp, enemies.length).score >
-              evaluateState(existing, player.maxHp, enemies.length).score
-          ) {
-            nextMap.set(key, next);
+          if (!existing || nextEval.score > existing.evalRes.score) {
+            nextMap.set(key, { state: next, evalRes: nextEval });
           }
         }
       }
@@ -554,9 +564,7 @@ export function solveCombatTurn(
     if (nextMap.size === 0) break;
 
     const ranked = Array.from(nextMap.values()).sort(
-      (a, b) =>
-        evaluateState(b, player.maxHp, enemies.length).score -
-        evaluateState(a, player.maxHp, enemies.length).score,
+      (a, b) => b.evalRes.score - a.evalRes.score,
     );
 
     frontier = ranked.slice(0, beamWidth);
@@ -567,12 +575,11 @@ export function solveCombatTurn(
   const seenSeq = new Set<string>();
   const lines: SolverLine[] = [];
 
-  for (const st of allCandidates) {
+  for (const { state: st, evalRes } of allCandidates) {
     const sig = st.steps.map((s) => `${s.cardId}@${s.targetName ?? ''}`).join('>');
     if (seenSeq.has(sig)) continue;
     seenSeq.add(sig);
 
-    const evalRes = evaluateState(st, player.maxHp, enemies.length);
     const partial = {
       steps: st.steps,
       totalDamageDealt: st.totalDamageDealt,

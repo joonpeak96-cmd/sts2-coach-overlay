@@ -14,11 +14,20 @@ import type {
 } from '../types/codex';
 import { normalizeSts2Id } from './formatText';
 
+export interface NormalizedCardSearchEntry {
+  id: string;
+  key: string;
+  color: string;
+  length: number;
+}
+
 export interface CodexIndex {
   snapshot: CodexSnapshot;
   charactersById: Map<string, CodexCharacter>;
   actsById: Map<string, CodexAct>;
   cardsById: Map<string, CodexCard>;
+  cardsBySearchKey: Map<string, CodexCard[]>;
+  cardSearchEntries: NormalizedCardSearchEntry[];
   relicsById: Map<string, CodexRelic>;
   potionsById: Map<string, CodexPotion>;
   monstersById: Map<string, CodexMonster>;
@@ -39,6 +48,8 @@ export function createCodexIndex(snapshot: CodexSnapshot): CodexIndex {
   const charactersById = new Map<string, CodexCharacter>();
   const actsById = new Map<string, CodexAct>();
   const cardsById = new Map<string, CodexCard>();
+  const cardsBySearchKey = new Map<string, CodexCard[]>();
+  const cardSearchEntries: NormalizedCardSearchEntry[] = [];
   const relicsById = new Map<string, CodexRelic>();
   const potionsById = new Map<string, CodexPotion>();
   const monstersById = new Map<string, CodexMonster>();
@@ -48,7 +59,21 @@ export function createCodexIndex(snapshot: CodexSnapshot): CodexIndex {
 
   for (const ch of snapshot.characters) charactersById.set(normalizeSts2Id(ch.id), ch);
   for (const act of snapshot.acts) actsById.set(normalizeSts2Id(act.id), act);
-  for (const card of snapshot.cards) cardsById.set(normalizeSts2Id(card.id), card);
+  for (const card of snapshot.cards) {
+    cardsById.set(normalizeSts2Id(card.id), card);
+    const key = card.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (key) {
+      const bucket = cardsBySearchKey.get(key);
+      if (bucket) bucket.push(card);
+      else cardsBySearchKey.set(key, [card]);
+      cardSearchEntries.push({
+        id: card.id,
+        key,
+        color: card.color,
+        length: key.length,
+      });
+    }
+  }
   for (const relic of snapshot.relics) relicsById.set(normalizeSts2Id(relic.id), relic);
   for (const potion of snapshot.potions) potionsById.set(normalizeSts2Id(potion.id), potion);
   for (const monster of snapshot.monsters) monstersById.set(normalizeSts2Id(monster.id), monster);
@@ -61,6 +86,8 @@ export function createCodexIndex(snapshot: CodexSnapshot): CodexIndex {
     charactersById,
     actsById,
     cardsById,
+    cardsBySearchKey,
+    cardSearchEntries,
     relicsById,
     potionsById,
     monstersById,

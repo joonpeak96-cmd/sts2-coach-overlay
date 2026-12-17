@@ -65,35 +65,36 @@ export function matchCardNameToCodex(
   if (targetKey.length < 3) return null;
 
   const ownColor = characterColorKey(characterId);
+
+  // 2. O(1) exact normalized name lookup using pre-indexed Codex Map
+  const exactMatches = codex.cardsBySearchKey.get(targetKey);
+  if (exactMatches && exactMatches.length > 0) {
+    const ownHit = exactMatches.find((c) => c.color === ownColor);
+    if (ownHit) return ownHit.id;
+    const colorlessHit = exactMatches.find((c) => c.color === 'colorless');
+    if (colorlessHit) return colorlessHit.id;
+    return exactMatches[0].id;
+  }
+
+  // 3. Fast pre-filtered Levenshtein fuzzy match over precomputed normalized entries
   let bestId: string | null = null;
   let bestScore = Infinity;
+  const tLen = targetKey.length;
+  const maxDist = tLen >= 8 ? 2 : 1;
 
-  for (const card of codex.snapshot.cards) {
-    const cardKey = normalizeCardSearchKey(card.name);
-    if (!cardKey) continue;
+  for (const entry of codex.cardSearchEntries) {
+    if (Math.abs(entry.length - tLen) > maxDist) continue;
+    // Quick character-presence prefilter: first or second character must overlap for small edit distance
+    if (maxDist === 1 && entry.key[0] !== targetKey[0] && entry.key[1] !== targetKey[1]) continue;
 
-    const colorBias = card.color === ownColor ? 0 : card.color === 'colorless' ? 0.35 : 0.7;
-
-    if (cardKey === targetKey) {
-      const score = colorBias;
-      if (score < bestScore) {
-        bestScore = score;
-        bestId = card.id;
-      }
-      continue;
-    }
-
-    // Handle OCR trailing/leading words or minor typos
-    const maxLen = Math.max(cardKey.length, targetKey.length);
-    const maxDist = maxLen >= 8 ? 2 : 1;
-    if (Math.abs(cardKey.length - targetKey.length) > maxDist) continue;
-
-    const dist = levenshtein(targetKey, cardKey);
+    const dist = levenshtein(targetKey, entry.key);
     if (dist <= maxDist) {
+      const colorBias = entry.color === ownColor ? 0 : entry.color === 'colorless' ? 0.35 : 0.7;
       const score = dist + colorBias;
       if (score < bestScore) {
         bestScore = score;
-        bestId = card.id;
+        bestId = entry.id;
+        if (score === 1 && colorBias === 0) break;
       }
     }
   }

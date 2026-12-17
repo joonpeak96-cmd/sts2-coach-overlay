@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "build:standalone": "npm run build && node scripts/build-standalone-html.mjs",
+    "build:standalone": "node -e \"import('node:child_process').then(({execSync})=>{execSync('npm run build',{stdio:'inherit',env:{...process.env,SPIRE_STANDALONE:'1'}});execSync('node scripts/build-standalone-html.mjs',{stdio:'inherit'});})\"",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",

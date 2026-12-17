@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   BookOpen,
@@ -40,14 +40,28 @@ import type {
   WatcherBridgePayload,
 } from './types/run';
 import { createCodexIndex } from './utils/codexLookup';
-import { BestiaryTab } from './components/BestiaryTab';
-import { CombatMathTab } from './components/CombatMathTab';
 import { CompactHud } from './components/CompactHud';
-import { DraftCoachTab } from './components/DraftCoachTab';
-import { HistoryTab } from './components/HistoryTab';
-import { OllamaCoachTab } from './components/OllamaCoachTab';
-import { StrategyTab } from './components/StrategyTab';
 import { TopBar } from './components/TopBar';
+
+// Lazy-load full workbench tabs so Compact HUD / Mini Pill boots with minimal JS & memory
+const DraftCoachTab = lazy(() =>
+  import('./components/DraftCoachTab').then((m) => ({ default: m.DraftCoachTab })),
+);
+const CombatMathTab = lazy(() =>
+  import('./components/CombatMathTab').then((m) => ({ default: m.CombatMathTab })),
+);
+const BestiaryTab = lazy(() =>
+  import('./components/BestiaryTab').then((m) => ({ default: m.BestiaryTab })),
+);
+const StrategyTab = lazy(() =>
+  import('./components/StrategyTab').then((m) => ({ default: m.StrategyTab })),
+);
+const HistoryTab = lazy(() =>
+  import('./components/HistoryTab').then((m) => ({ default: m.HistoryTab })),
+);
+const OllamaCoachTab = lazy(() =>
+  import('./components/OllamaCoachTab').then((m) => ({ default: m.OllamaCoachTab })),
+);
 
 type TabKey = 'draft' | 'combat' | 'bestiary' | 'strategy' | 'history' | 'ollama';
 
@@ -924,7 +938,14 @@ export const App: React.FC = () => {
           </nav>
 
           <main className="main-content">
-            {activeTab === 'draft' && (
+            <Suspense
+              fallback={
+                <div className="panel muted" style={{ textAlign: 'center', padding: 24 }}>
+                  Loading module...
+                </div>
+              }
+            >
+              {activeTab === 'draft' && (
               <DraftCoachTab
                 run={run}
                 codex={codex}
@@ -992,6 +1013,7 @@ export const App: React.FC = () => {
                 onOpenDraftTab={() => setActiveTab('draft')}
               />
             )}
+            </Suspense>
           </main>
         </>
       )}

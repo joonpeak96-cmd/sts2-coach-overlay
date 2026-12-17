@@ -151,7 +151,7 @@ export class SaveWatcher extends EventEmitter {
   constructor(options = {}) {
     super();
     this.customRoots = options.roots || null;
-    this.pollIntervalMs = options.pollIntervalMs ?? 1000;
+    this.pollIntervalMs = options.pollIntervalMs ?? 3500;
     this.debounceMs = options.debounceMs ?? 180;
     this.maxHistoryFiles = options.maxHistoryFiles ?? 120;
 
@@ -160,6 +160,11 @@ export class SaveWatcher extends EventEmitter {
     this.debounceTimer = null;
     this.watchedDirs = [];
     this.lastFingerprint = '';
+    // Per-file mtime caches: avoids re-reading & re-parsing unchanged saves and 120 history/*.run files
+    this.fileCache = new Map();
+    this.historyCache = new Map();
+    this.lastHistoryKey = '';
+    this.cachedHistoryRuns = [];
     this.state = {
       connected: true,
       watchedDirs: [],
@@ -249,6 +254,28 @@ export class SaveWatcher extends EventEmitter {
     this.readAll();
   }
 
+  readCachedJson(filePath) {
+    try {
+      if (!fs.existsSync(filePath)) {
+        this.fileCache.delete(filePath);
+        return null;
+      }
+      const stat = fs.statSync(filePath);
+      if (!stat.isFile() || stat.size === 0) return null;
+      const cached = this.fileCache.get(filePath);
+      if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+        return cached;
+      }
+      const parsed = readJsonSafely(filePath);
+      if (!parsed) return null;
+      const entry = { ...parsed, size: stat.size };
+      this.fileCache.set(filePath, entry);
+      return entry;
+    } catch {
+      return null;
+    }
+  }
+
   readAll() {
     let newestRun = null;
     let newestRunType = null;
@@ -260,19 +287,19 @@ export class SaveWatcher extends EventEmitter {
         { name: 'current_run.save', type: 'singleplayer' },
         { name: 'current_run_mp.save', type: 'multiplayer' },
       ]) {
-        const res = readJsonSafely(path.join(dir, candidate.name));
+        const res = this.readCachedJson(path.join(dir, candidate.name));
         if (res && (!newestRun || res.mtimeMs > newestRun.mtimeMs)) {
           newestRun = res;
           newestRunType = candidate.type;
         }
       }
 
-      // Companion mod telemetry may live in saves/ or its parent profile/ or base root
+      // Companion mod telemetry may live in saves/ or its parent profile/
       for (const telemetryPath of [
         path.join(dir, 'spire_coach_live.json'),
         path.join(path.dirname(dir), 'spire_coach_live.json'),
       ]) {
-        const tel = readJsonSafely(telemetryPath);
+        const tel = this.readCachedJson(telemetryPath);
         if (tel && (!newestTelemetry || tel.mtimeMs > newestTelemetry.mtimeMs)) {
           newestTelemetry = tel;
         }
@@ -296,27 +323,51 @@ export class SaveWatcher extends EventEmitter {
     historyFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
     const recentHistoryFiles = historyFiles.slice(0, this.maxHistoryFiles);
 
+    const historyKey = recentHistoryFiles.map((h) => `${h.fileName}:${h.mtimeMs}`).join('|');
     const fingerprint = JSON.stringify({
       dirs: this.watchedDirs,
       run: newestRun ? [newestRun.path, newestRun.mtimeMs] : null,
       tel: newestTelemetry ? [newestTelemetry.path, newestTelemetry.mtimeMs] : null,
-      hist: recentHistoryFiles.map((h) => [h.fileName, h.mtimeMs]),
+      hist: historyKey,
     });
 
     if (fingerprint === this.lastFingerprint) {
       return this.state;
     }
 
-    const historyRuns = [];
-    for (const hf of recentHistoryFiles) {
-      const parsed = readJsonSafely(hf.fullPath);
-      if (parsed?.data) {
-        historyRuns.push({
-          fileName: hf.fileName,
-          mtimeMs: parsed.mtimeMs,
-          data: parsed.data,
-        });
+    // Only parse newly added or modified .run files; reuse cached objects for unchanged runs
+    if (historyKey !== this.lastHistoryKey) {
+      const nextHistory = [];
+      const activePaths = new Set();
+
+      for (const hf of recentHistoryFiles) {
+        activePaths.add(hf.fullPath);
+        const cached = this.historyCache.get(hf.fullPath);
+        if (cached && cached.mtimeMs === hf.mtimeMs) {
+          nextHistory.push(cached.record);
+          continue;
+        }
+        const parsed = readJsonSafely(hf.fullPath);
+        if (parsed?.data) {
+          const record = {
+            fileName: hf.fileName,
+            mtimeMs: parsed.mtimeMs,
+            data: parsed.data,
+          };
+          this.historyCache.set(hf.fullPath, { mtimeMs: hf.mtimeMs, record });
+          nextHistory.push(record);
+        }
       }
+
+      // Evict deleted/old files from cache
+      for (const cachedPath of this.historyCache.keys()) {
+        if (!activePaths.has(cachedPath)) {
+          this.historyCache.delete(cachedPath);
+        }
+      }
+
+      this.cachedHistoryRuns = nextHistory;
+      this.lastHistoryKey = historyKey;
     }
 
     this.lastFingerprint = fingerprint;
@@ -330,7 +381,7 @@ export class SaveWatcher extends EventEmitter {
       liveTelemetryPath: newestTelemetry?.path || null,
       liveTelemetryRaw: newestTelemetry?.data || null,
       liveTelemetryMtimeMs: newestTelemetry?.mtimeMs || 0,
-      historyRuns,
+      historyRuns: this.cachedHistoryRuns,
       lastUpdatedAt: new Date().toISOString(),
     };
 
