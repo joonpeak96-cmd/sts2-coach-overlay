@@ -11,7 +11,9 @@ import {
 import codexSnapshotRaw from './data/codex-snapshot.json';
 import { DEMO_PRESETS, SAMPLE_RUN_HISTORY } from './data/presets';
 import { calculateIncomingCombatMath } from './engine/combatMath';
+import { solveCombatTurn } from './engine/combatSolver';
 import { analyzeDeck, evaluateDraftRewards } from './engine/draftEngine';
+import { parseNativeOcrScreen } from './engine/ocrScreenParser';
 import {
   buildOllamaRunContext,
   parseOllamaVisionResponse,
@@ -26,12 +28,15 @@ import {
 import { evaluateCampfireDecision } from './engine/strategyEngine';
 import type { CodexEncounterStat, CodexScoreEntry, CodexSnapshot } from './types/codex';
 import type {
+  LocalAiProvider,
+  LocalRuntimeDiscovery,
   OllamaScanReport,
   OllamaStatus,
   OverlayMode,
   OverlayWindowState,
   RunHistoryRecord,
   RunState,
+  ScreenScanMode,
   WatcherBridgePayload,
 } from './types/run';
 import { createCodexIndex } from './utils/codexLookup';
@@ -52,7 +57,7 @@ const TABS: Array<{ key: TabKey; label: string; icon: React.ReactNode }> = [
   { key: 'bestiary', label: 'Bestiary & Threats', icon: <BookOpen size={14} /> },
   { key: 'strategy', label: 'Campfire, Shop & Ancients', icon: <Crown size={14} /> },
   { key: 'history', label: 'Run History & Habits', icon: <Activity size={14} /> },
-  { key: 'ollama', label: 'Ollama Vision & AI', icon: <Bot size={14} /> },
+  { key: 'ollama', label: 'AI & Screen Engine', icon: <Bot size={14} /> },
 ];
 
 const INITIAL_CODEX = codexSnapshotRaw as unknown as CodexSnapshot;
@@ -91,8 +96,13 @@ export const App: React.FC = () => {
   const [isSyncingCodex, setIsSyncingCodex] = useState<boolean>(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Local Ollama Vision & Coach state
+  // Local AI & Instant OCR Screen Engine state
+  const [scanMode, setScanMode] = useState<ScreenScanMode>('fast-ocr');
+  const [aiProvider, setAiProvider] = useState<LocalAiProvider>('ollama');
+  const [customBaseUrl, setCustomBaseUrl] = useState<string>('http://127.0.0.1:1234');
+  const [runtimeDiscovery, setRuntimeDiscovery] = useState<LocalRuntimeDiscovery | null>(null);
   const [ollamaStatus, setOllamaStatus] = useState<OllamaStatus>({
+    provider: 'ollama',
     available: false,
     baseUrl: 'http://127.0.0.1:11434',
     models: [],
@@ -424,17 +434,32 @@ export const App: React.FC = () => {
     [run, codex, analysis],
   );
 
-  // Ollama status refresh (only runs in Electron or when ?bridge=1 is explicitly active)
+  // Probe local AI runtimes & selected provider (only runs in Electron or when ?bridge=1 is explicitly active)
   const refreshOllamaStatus = useCallback(async () => {
     try {
+      const targetUrl = aiProvider === 'openai-compat' ? customBaseUrl : undefined;
       let st: OllamaStatus | null = null;
-      if (window.spireCoach?.getOllamaStatus) {
-        st = await window.spireCoach.getOllamaStatus();
+
+      if (window.spireCoach?.detectLocalRuntimes) {
+        const disc = await window.spireCoach.detectLocalRuntimes();
+        setRuntimeDiscovery(disc);
       } else if (enableBridge) {
-        st = (await fetch('http://127.0.0.1:43821/api/ollama/status').then((r) =>
+        const disc = (await fetch('http://127.0.0.1:43821/api/ai/runtimes').then((r) =>
+          r.json(),
+        )) as LocalRuntimeDiscovery;
+        setRuntimeDiscovery(disc);
+      }
+
+      if (window.spireCoach?.getOllamaStatus) {
+        st = await window.spireCoach.getOllamaStatus({ provider: aiProvider, baseUrl: targetUrl });
+      } else if (enableBridge) {
+        const qs = new URLSearchParams({ provider: aiProvider });
+        if (targetUrl) qs.set('baseUrl', targetUrl);
+        st = (await fetch(`http://127.0.0.1:43821/api/ollama/status?${qs.toString()}`).then((r) =>
           r.json(),
         )) as OllamaStatus;
       }
+
       if (st) {
         setOllamaStatus(st);
         if (st.models.length > 0) {
@@ -446,7 +471,7 @@ export const App: React.FC = () => {
     } catch {
       return null;
     }
-  }, [enableBridge]);
+  }, [enableBridge, aiProvider, customBaseUrl]);
 
   useEffect(() => {
     if (window.spireCoach?.isElectron || enableBridge) {
@@ -513,14 +538,32 @@ export const App: React.FC = () => {
         return;
       }
 
-      // Auto-start local Ollama server if needed before scanning
+      // Mode 1: Instant Windows Native OCR (~0.3s, 0 VRAM, zero game lag!)
+      if (scanMode === 'fast-ocr' && window.spireCoach.scanScreenWithOcr) {
+        const ocr = await window.spireCoach.scanScreenWithOcr();
+        const vision = parseNativeOcrScreen(ocr, run, codex);
+        setLastScan({
+          timestamp: new Date().toISOString(),
+          mode: 'fast-ocr',
+          model: 'Windows OCR + Codex',
+          latencyMs: ocr.latencyMs,
+          sourceName: ocr.sourceName,
+          vision,
+        });
+        if (vision.matchedCardIds.length > 0) {
+          setOfferedCards(vision.matchedCardIds.slice(0, 3));
+        }
+        return;
+      }
+
+      // Mode 2: Local Vision LLM (Ollama / llama.cpp / LM Studio)
       let currentStatus = await refreshOllamaStatus();
-      if (!currentStatus?.available && window.spireCoach.startOllama) {
+      if (!currentStatus?.available && aiProvider === 'ollama' && window.spireCoach.startOllama) {
         currentStatus = await window.spireCoach.startOllama();
         if (currentStatus) setOllamaStatus(currentStatus);
       }
       if (!currentStatus?.available) {
-        setScanError(currentStatus?.error || 'Ollama is not running on 127.0.0.1:11434');
+        setScanError(currentStatus?.error || `${aiProvider} is not running locally`);
         return;
       }
 
@@ -530,10 +573,18 @@ export const App: React.FC = () => {
         : currentStatus.visionModel;
 
       const result = await window.spireCoach.scanScreenWithOllama({
+        mode: 'vlm',
+        provider: aiProvider,
+        baseUrl: aiProvider === 'openai-compat' ? customBaseUrl : undefined,
         model: chosenVision,
         runContext,
       });
-      applyVisionScanPayload(result);
+      applyVisionScanPayload({
+        model: result.model || chosenVision,
+        latencyMs: result.latencyMs,
+        rawContent: result.rawContent || '',
+        sourceName: result.sourceName,
+      });
     } catch (err) {
       setScanError(err instanceof Error ? err.message : 'Screen scan failed');
     } finally {
@@ -541,6 +592,9 @@ export const App: React.FC = () => {
     }
   }, [
     isScanningScreen,
+    scanMode,
+    aiProvider,
+    customBaseUrl,
     refreshOllamaStatus,
     run,
     codex,
@@ -556,18 +610,62 @@ export const App: React.FC = () => {
       setIsScanningScreen(true);
       setScanError(null);
       try {
+        // Instant OCR path for pasted/uploaded screenshots
+        if (scanMode === 'fast-ocr') {
+          if (window.spireCoach?.scanImageWithOcr) {
+            const ocr = await window.spireCoach.scanImageWithOcr(imageBase64);
+            const vision = parseNativeOcrScreen(ocr, run, codex);
+            setLastScan({
+              timestamp: new Date().toISOString(),
+              mode: 'fast-ocr',
+              model: 'Windows OCR + Codex',
+              latencyMs: ocr.latencyMs,
+              sourceName,
+              vision,
+            });
+            if (vision.matchedCardIds.length > 0) setOfferedCards(vision.matchedCardIds.slice(0, 3));
+            return;
+          }
+          if (enableBridge) {
+            const res = await fetch('http://127.0.0.1:43821/api/ocr/scan-image', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ imageBase64 }),
+            });
+            const ocr = await res.json();
+            if (!res.ok) throw new Error(ocr.error || 'OCR scan failed');
+            const vision = parseNativeOcrScreen(ocr, run, codex);
+            setLastScan({
+              timestamp: new Date().toISOString(),
+              mode: 'fast-ocr',
+              model: 'Windows OCR + Codex',
+              latencyMs: ocr.latencyMs,
+              sourceName,
+              vision,
+            });
+            if (vision.matchedCardIds.length > 0) setOfferedCards(vision.matchedCardIds.slice(0, 3));
+            return;
+          }
+        }
+
         const runContext = buildOllamaRunContext(run, codex, analysis, draft);
         if (enableBridge || window.spireCoach?.isElectron) {
           const res = await fetch('http://127.0.0.1:43821/api/ollama/analyze-image', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ imageBase64, model: visionModel, runContext }),
+            body: JSON.stringify({
+              imageBase64,
+              provider: aiProvider,
+              baseUrl: aiProvider === 'openai-compat' ? customBaseUrl : undefined,
+              model: visionModel,
+              runContext,
+            }),
           });
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || 'Vision request failed');
           applyVisionScanPayload({ ...data, sourceName });
         } else {
-          setScanError('Launch with Electron overlay or ?bridge=1 to analyze screenshots via local Ollama.');
+          setScanError('Launch with Electron overlay or ?bridge=1 to analyze screenshots locally.');
         }
       } catch (err) {
         setScanError(err instanceof Error ? err.message : 'Image analysis failed');
@@ -575,7 +673,19 @@ export const App: React.FC = () => {
         setIsScanningScreen(false);
       }
     },
-    [isScanningScreen, run, codex, analysis, draft, enableBridge, visionModel, applyVisionScanPayload],
+    [
+      isScanningScreen,
+      scanMode,
+      aiProvider,
+      customBaseUrl,
+      run,
+      codex,
+      analysis,
+      draft,
+      enableBridge,
+      visionModel,
+      applyVisionScanPayload,
+    ],
   );
 
   const handleAskOllamaCoach = useCallback(
@@ -585,7 +695,7 @@ export const App: React.FC = () => {
       setScanError(null);
       try {
         let currentStatus = await refreshOllamaStatus();
-        if (!currentStatus?.available && window.spireCoach?.startOllama) {
+        if (!currentStatus?.available && aiProvider === 'ollama' && window.spireCoach?.startOllama) {
           currentStatus = await window.spireCoach.startOllama();
           if (currentStatus) setOllamaStatus(currentStatus);
         }
@@ -596,6 +706,8 @@ export const App: React.FC = () => {
         if (window.spireCoach?.askOllamaCoach) {
           result = await window.spireCoach.askOllamaCoach({
             question,
+            provider: aiProvider,
+            baseUrl: aiProvider === 'openai-compat' ? customBaseUrl : undefined,
             model: chatModel,
             runContext,
           });
@@ -603,13 +715,19 @@ export const App: React.FC = () => {
           const res = await fetch('http://127.0.0.1:43821/api/ollama/ask', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ question, model: chatModel, runContext }),
+            body: JSON.stringify({
+              question,
+              provider: aiProvider,
+              baseUrl: aiProvider === 'openai-compat' ? customBaseUrl : undefined,
+              model: chatModel,
+              runContext,
+            }),
           });
           const data = await res.json();
-          if (!res.ok) throw new Error(data.error || 'Ollama ask failed');
+          if (!res.ok) throw new Error(data.error || 'Local AI ask failed');
           result = data;
         } else {
-          throw new Error('Launch Electron overlay or open with ?bridge=1 to chat with local Ollama.');
+          throw new Error('Launch Electron overlay or open with ?bridge=1 to chat with local AI.');
         }
 
         setQaHistory((prev) => [
@@ -617,12 +735,23 @@ export const App: React.FC = () => {
           ...prev,
         ]);
       } catch (err) {
-        setScanError(err instanceof Error ? err.message : 'Ollama request failed');
+        setScanError(err instanceof Error ? err.message : 'Local AI request failed');
       } finally {
         setIsAskingCoach(false);
       }
     },
-    [isAskingCoach, refreshOllamaStatus, run, codex, analysis, draft, chatModel, enableBridge],
+    [
+      isAskingCoach,
+      refreshOllamaStatus,
+      aiProvider,
+      customBaseUrl,
+      run,
+      codex,
+      analysis,
+      draft,
+      chatModel,
+      enableBridge,
+    ],
   );
 
   // Listen to Electron global hotkey Ctrl/Cmd+Shift+S
@@ -672,6 +801,44 @@ export const App: React.FC = () => {
 
     return null;
   }, [run.liveCombat, run.currentHp, lastScan]);
+
+  const liveBestTurnLine = useMemo(() => {
+    const live = run.liveCombat;
+    if (!live?.active || live.hand.length === 0 || live.enemies.length === 0) return null;
+    const playerStr = live.playerPowers.find((p) => p.id === 'STRENGTH')?.amount ?? 0;
+    const playerDex = live.playerPowers.find((p) => p.id === 'DEXTERITY')?.amount ?? 0;
+    const playerWeak = live.playerPowers.some((p) => p.id === 'WEAK' && p.amount > 0);
+    const playerVuln = live.playerPowers.some((p) => p.id === 'VULNERABLE' && p.amount > 0);
+    const playerFrail = live.playerPowers.some((p) => p.id === 'FRAIL' && p.amount > 0);
+
+    return solveCombatTurn(
+      live.hand,
+      {
+        hp: run.currentHp,
+        maxHp: run.maxHp,
+        block: live.playerBlock,
+        energy: live.energy,
+        stars: live.stars,
+        strength: playerStr,
+        dexterity: playerDex,
+        weak: playerWeak,
+        vulnerable: playerVuln,
+        frail: playerFrail,
+      },
+      live.enemies.map((e, i) => ({
+        id: `live-solve-${i}`,
+        name: e.name,
+        hp: Math.max(1, e.currentHp),
+        block: e.block,
+        intentDamage: e.intentDamage,
+        intentHits: e.intentHits,
+        strength: e.powers.find((p) => p.id === 'STRENGTH')?.amount ?? 0,
+        weak: e.powers.some((p) => p.id === 'WEAK' && p.amount > 0),
+        vulnerable: e.powers.some((p) => p.id === 'VULNERABLE' && p.amount > 0),
+      })),
+      codex,
+    ).bestLine;
+  }, [run.liveCombat, run.currentHp, run.maxHp, codex]);
 
   const isCompactView = overlayMode !== 'expanded';
   const hasOfferedCards = offeredCards.some((c) => Boolean(c));
@@ -727,7 +894,9 @@ export const App: React.FC = () => {
           draft={draft}
           campfire={campfire}
           liveIncoming={liveIncoming}
+          liveBestTurnLine={liveBestTurnLine}
           hasOfferedCards={hasOfferedCards}
+          scanMode={scanMode}
           ollamaStatus={ollamaStatus}
           isScanning={isScanningScreen}
           lastScan={lastScan}
@@ -797,6 +966,13 @@ export const App: React.FC = () => {
                 run={run}
                 codex={codex}
                 draft={draft}
+                scanMode={scanMode}
+                onChangeScanMode={setScanMode}
+                aiProvider={aiProvider}
+                onChangeAiProvider={setAiProvider}
+                customBaseUrl={customBaseUrl}
+                onChangeCustomBaseUrl={setCustomBaseUrl}
+                runtimeDiscovery={runtimeDiscovery}
                 ollamaStatus={ollamaStatus}
                 visionModel={visionModel}
                 chatModel={chatModel}

@@ -1,17 +1,30 @@
-// Local Ollama client for Spire Coach (Vision screen analysis + fast tactical coaching).
-// Strictly local (default http://127.0.0.1:11434), zero cloud calls, graceful offline handling.
+// Unified Local AI Client for Spire Coach.
+// Supports:
+//  - Ollama                (http://127.0.0.1:11434)
+//  - LM Studio             (http://127.0.0.1:1234/v1 — OpenAI-compatible)
+//  - llama.cpp llama-server(http://127.0.0.1:8080/v1 — fastest native CPU/GPU GGUF)
+//  - Any Custom OpenAI-Compatible Local Server
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isNativeOcrSupported } from './ocrEngine.mjs';
 
 export const DEFAULT_OLLAMA_URL = process.env.OLLAMA_HOST || 'http://127.0.0.1:11434';
 
-const VISION_MODEL_PATTERN = /(?:vl|vision|llava|minicpm-v|moondream|bakllava|gemma3|llama3\.2-vision|pixtral|qwen2\.5vl|qwen3-vl)/i;
+export const PROVIDER_DEFAULTS = {
+  ollama: 'http://127.0.0.1:11434',
+  'llama-cpp': 'http://127.0.0.1:8080',
+  'lm-studio': 'http://127.0.0.1:1234',
+  'openai-compat': 'http://127.0.0.1:1234',
+};
+
+const VISION_MODEL_PATTERN =
+  /(?:vl|vision|llava|minicpm-v|moondream|bakllava|gemma3|llama3\.2-vision|pixtral|qwen2\.5vl|qwen3-vl)/i;
 
 export function pickDefaultModels(models = []) {
   const names = models
-    .map((m) => (typeof m === 'string' ? m : m?.name))
+    .map((m) => (typeof m === 'string' ? m : m?.name || m?.id))
     .filter(Boolean);
 
   const visionModel =
@@ -21,7 +34,7 @@ export function pickDefaultModels(models = []) {
     'qwen2.5vl:3b';
 
   const chatModel =
-    names.find((n) => !VISION_MODEL_PATTERN.test(n) && /qwen|llama|mistral|gemma|phi/i.test(n)) ||
+    names.find((n) => !VISION_MODEL_PATTERN.test(n) && /qwen|llama|mistral|gemma|phi|smol/i.test(n)) ||
     names.find((n) => !VISION_MODEL_PATTERN.test(n)) ||
     visionModel;
 
@@ -37,44 +50,124 @@ export function resolveOllamaBinary() {
   return 'ollama';
 }
 
-export async function getOllamaStatus(baseUrl = DEFAULT_OLLAMA_URL) {
-  const url = baseUrl.replace(/\/+$/, '');
+function normalizeBaseUrl(provider = 'ollama', baseUrl) {
+  const raw = (baseUrl || PROVIDER_DEFAULTS[provider] || DEFAULT_OLLAMA_URL).trim();
+  return raw.replace(/\/+$/, '').replace(/\/v1$/i, '');
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 2500) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 2500);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(`${url}/api/tags`, { signal: controller.signal });
-    if (!res.ok) {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function getProviderStatus(provider = 'ollama', baseUrl) {
+  const url = normalizeBaseUrl(provider, baseUrl);
+
+  if (provider === 'ollama') {
+    try {
+      const res = await fetchWithTimeout(`${url}/api/tags`, {}, 2200);
+      if (!res.ok) {
+        return {
+          provider,
+          available: false,
+          baseUrl: url,
+          models: [],
+          visionModel: 'qwen2.5vl:3b',
+          chatModel: 'qwen2.5:1.5b',
+          error: `Ollama HTTP ${res.status}`,
+        };
+      }
+      const json = await res.json();
+      const picked = pickDefaultModels(json.models || []);
       return {
+        provider,
+        available: true,
+        baseUrl: url,
+        models: picked.models,
+        visionModel: picked.visionModel,
+        chatModel: picked.chatModel,
+        error: null,
+      };
+    } catch (err) {
+      return {
+        provider,
         available: false,
         baseUrl: url,
         models: [],
         visionModel: 'qwen2.5vl:3b',
         chatModel: 'qwen2.5:1.5b',
-        error: `Ollama HTTP ${res.status}`,
+        error: err?.name === 'AbortError' ? 'Ollama connection timed out' : 'Ollama server not running',
+      };
+    }
+  }
+
+  // OpenAI-compatible local runtime (llama.cpp llama-server, LM Studio, Jan, vLLM)
+  try {
+    const res = await fetchWithTimeout(`${url}/v1/models`, {}, 2200);
+    if (!res.ok) {
+      return {
+        provider,
+        available: false,
+        baseUrl: url,
+        models: [],
+        visionModel: 'local-model',
+        chatModel: 'local-model',
+        error: `${provider} HTTP ${res.status}`,
       };
     }
     const json = await res.json();
-    const picked = pickDefaultModels(json.models || []);
+    const list = Array.isArray(json.data) ? json.data : Array.isArray(json.models) ? json.models : [];
+    const picked = pickDefaultModels(list);
     return {
+      provider,
       available: true,
       baseUrl: url,
-      models: picked.models,
-      visionModel: picked.visionModel,
-      chatModel: picked.chatModel,
+      models: picked.models.length > 0 ? picked.models : ['local-model'],
+      visionModel: picked.models.length > 0 ? picked.visionModel : 'local-model',
+      chatModel: picked.models.length > 0 ? picked.chatModel : 'local-model',
       error: null,
     };
   } catch (err) {
     return {
+      provider,
       available: false,
       baseUrl: url,
       models: [],
-      visionModel: 'qwen2.5vl:3b',
-      chatModel: 'qwen2.5:1.5b',
-      error: err?.name === 'AbortError' ? 'Ollama connection timed out' : 'Ollama server not running',
+      visionModel: 'local-model',
+      chatModel: 'local-model',
+      error: err?.name === 'AbortError' ? `${provider} timed out` : `${provider} not running on ${url}`,
     };
-  } finally {
-    clearTimeout(timer);
   }
+}
+
+export async function getOllamaStatus(baseUrl = DEFAULT_OLLAMA_URL) {
+  return getProviderStatus('ollama', baseUrl);
+}
+
+/**
+ * Probes all local AI runtimes in parallel so the UI can report what's active on this PC.
+ */
+export async function detectAllLocalRuntimes(customUrls = {}) {
+  const [ollama, llamaCpp, lmStudio] = await Promise.all([
+    getProviderStatus('ollama', customUrls.ollama),
+    getProviderStatus('llama-cpp', customUrls['llama-cpp']),
+    getProviderStatus('lm-studio', customUrls['lm-studio']),
+  ]);
+
+  return {
+    nativeOcrAvailable: isNativeOcrSupported(),
+    recommendedScreenMode: isNativeOcrSupported() ? 'fast-ocr' : 'ollama',
+    runtimes: {
+      ollama,
+      'llama-cpp': llamaCpp,
+      'lm-studio': lmStudio,
+    },
+  };
 }
 
 export async function startOllamaServer(baseUrl = DEFAULT_OLLAMA_URL) {
@@ -96,7 +189,6 @@ export async function startOllamaServer(baseUrl = DEFAULT_OLLAMA_URL) {
     };
   }
 
-  // Wait up to 6 seconds for Ollama API to come online
   for (let i = 0; i < 12; i += 1) {
     await new Promise((r) => setTimeout(r, 500));
     const status = await getOllamaStatus(baseUrl);
@@ -136,93 +228,14 @@ function buildVisionPrompt(runContext = {}) {
     '',
     `Run Context: ${charName} | ${act} Floor ${floor} | HP ${hp} | Boss: ${boss} | Deck (${deckSize} cards, Skip>=${skipThreshold}, Weakest: ${weakestPillar}).`,
     deckPreview ? `Current Deck: ${deckPreview}` : '',
-    'Rules: Be strictly faithful to what is visible in the screenshot. If unsure of a card name, read the card title text carefully. Never wrap JSON in markdown.',
+    'Rules: Be strictly faithful to what is visible in the screenshot. Never wrap JSON in markdown.',
   ]
     .filter(Boolean)
     .join('\n');
 }
 
-export async function analyzeScreenWithOllama({
-  imageBase64,
-  model,
-  runContext = {},
-  baseUrl = DEFAULT_OLLAMA_URL,
-}) {
-  if (!imageBase64 || typeof imageBase64 !== 'string') {
-    throw new Error('Missing screenshot image data');
-  }
-  const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
-  const status = await getOllamaStatus(baseUrl);
-  if (!status.available) {
-    throw new Error(status.error || 'Ollama is not running on 127.0.0.1:11434');
-  }
-
-  const targetModel = model || status.visionModel;
-  const startedAt = Date.now();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 45000);
-
-  try {
-    const res = await fetch(`${status.baseUrl}/api/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify({
-        model: targetModel,
-        stream: false,
-        format: 'json',
-        options: {
-          temperature: 0.15,
-          num_predict: 360,
-        },
-        messages: [
-          {
-            role: 'user',
-            content: buildVisionPrompt(runContext),
-            images: [cleanBase64],
-          },
-        ],
-      }),
-    });
-
-    if (!res.ok) {
-      const txt = await res.text().catch(() => '');
-      throw new Error(`Ollama returned ${res.status}: ${txt.slice(0, 180)}`);
-    }
-
-    const data = await res.json();
-    const rawContent = data?.message?.content || '';
-    return {
-      model: targetModel,
-      latencyMs: Date.now() - startedAt,
-      rawContent,
-    };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-export async function askOllamaCoach({
-  question,
-  model,
-  runContext = {},
-  imageBase64 = null,
-  baseUrl = DEFAULT_OLLAMA_URL,
-}) {
-  if (!question || !question.trim()) {
-    throw new Error('Question is required');
-  }
-  const status = await getOllamaStatus(baseUrl);
-  if (!status.available) {
-    throw new Error(status.error || 'Ollama is not running on 127.0.0.1:11434');
-  }
-
-  const targetModel = model || (imageBase64 ? status.visionModel : status.chatModel);
-  const startedAt = Date.now();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 35000);
-
-  const systemPrompt = [
+function buildCoachSystemPrompt(runContext = {}) {
+  return [
     'You are Spire Coach, a concise high-Ascension Slay the Spire 2 tactical coach.',
     'Answer in 2-4 crisp bullet points or short sentences. Never ramble. Prioritize HP preservation, draw consistency, and beating the current Act Boss.',
     `Live Run: ${runContext.character || 'Unknown'} | ${runContext.act || 'Act 1'} Floor ${runContext.floor ?? 1} | Asc ${runContext.ascension ?? 0} | HP ${runContext.hp || '?/?'} | Gold ${runContext.gold ?? 0}g | Boss: ${runContext.boss || 'Unknown'}.`,
@@ -237,46 +250,192 @@ export async function askOllamaCoach({
   ]
     .filter(Boolean)
     .join('\n');
+}
 
-  const userMsg = {
-    role: 'user',
-    content: question.trim(),
-  };
-  if (imageBase64) {
-    userMsg.images = [imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '')];
+export async function analyzeScreenWithOllama({
+  imageBase64,
+  provider = 'ollama',
+  model,
+  runContext = {},
+  baseUrl,
+}) {
+  if (!imageBase64 || typeof imageBase64 !== 'string') {
+    throw new Error('Missing screenshot image data');
+  }
+  const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+  const status = await getProviderStatus(provider, baseUrl);
+  if (!status.available) {
+    throw new Error(status.error || `${provider} is not running on ${status.baseUrl}`);
   }
 
-  try {
-    const res = await fetch(`${status.baseUrl}/api/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify({
-        model: targetModel,
-        stream: false,
-        options: {
-          temperature: 0.25,
-          num_predict: 260,
-        },
-        messages: [
-          { role: 'system', content: systemPrompt },
-          userMsg,
-        ],
-      }),
-    });
+  const targetModel = model || status.visionModel;
+  const startedAt = Date.now();
+  const prompt = buildVisionPrompt(runContext);
+
+  if (provider === 'ollama') {
+    const res = await fetchWithTimeout(
+      `${status.baseUrl}/api/chat`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: targetModel,
+          stream: false,
+          format: 'json',
+          options: { temperature: 0.15, num_predict: 360 },
+          messages: [{ role: 'user', content: prompt, images: [cleanBase64] }],
+        }),
+      },
+      60000,
+    );
 
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
       throw new Error(`Ollama returned ${res.status}: ${txt.slice(0, 180)}`);
     }
-
     const data = await res.json();
     return {
+      provider,
+      model: targetModel,
+      latencyMs: Date.now() - startedAt,
+      rawContent: data?.message?.content || '',
+    };
+  }
+
+  // OpenAI-compatible Vision API (llama.cpp llama-server --mmproj, LM Studio, Jan, vLLM)
+  const res = await fetchWithTimeout(
+    `${status.baseUrl}/v1/chat/completions`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: targetModel,
+        temperature: 0.15,
+        max_tokens: 360,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: prompt },
+              {
+                type: 'image_url',
+                image_url: { url: `data:image/jpeg;base64,${cleanBase64}` },
+              },
+            ],
+          },
+        ],
+      }),
+    },
+    60000,
+  );
+
+  if (!res.ok) {
+    const txt = await res.text().catch(() => '');
+    throw new Error(`${provider} returned ${res.status}: ${txt.slice(0, 180)}`);
+  }
+  const data = await res.json();
+  return {
+    provider,
+    model: targetModel,
+    latencyMs: Date.now() - startedAt,
+    rawContent: data?.choices?.[0]?.message?.content || '',
+  };
+}
+
+export async function askOllamaCoach({
+  question,
+  provider = 'ollama',
+  model,
+  runContext = {},
+  imageBase64 = null,
+  baseUrl,
+}) {
+  if (!question || !question.trim()) {
+    throw new Error('Question is required');
+  }
+  const status = await getProviderStatus(provider, baseUrl);
+  if (!status.available) {
+    throw new Error(status.error || `${provider} is not running on ${status.baseUrl}`);
+  }
+
+  const targetModel = model || (imageBase64 ? status.visionModel : status.chatModel);
+  const startedAt = Date.now();
+  const systemPrompt = buildCoachSystemPrompt(runContext);
+
+  if (provider === 'ollama') {
+    const userMsg = { role: 'user', content: question.trim() };
+    if (imageBase64) {
+      userMsg.images = [imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '')];
+    }
+
+    const res = await fetchWithTimeout(
+      `${status.baseUrl}/api/chat`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: targetModel,
+          stream: false,
+          options: { temperature: 0.25, num_predict: 260 },
+          messages: [{ role: 'system', content: systemPrompt }, userMsg],
+        }),
+      },
+      45000,
+    );
+
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      throw new Error(`Ollama returned ${res.status}: ${txt.slice(0, 180)}`);
+    }
+    const data = await res.json();
+    return {
+      provider,
       model: targetModel,
       latencyMs: Date.now() - startedAt,
       answer: (data?.message?.content || '').trim(),
     };
-  } finally {
-    clearTimeout(timer);
   }
+
+  // OpenAI-compatible Chat Completions (llama.cpp llama-server, LM Studio, Jan, vLLM)
+  const userContent = imageBase64
+    ? [
+        { type: 'text', text: question.trim() },
+        {
+          type: 'image_url',
+          image_url: {
+            url: `data:image/jpeg;base64,${imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '')}`,
+          },
+        },
+      ]
+    : question.trim();
+
+  const res = await fetchWithTimeout(
+    `${status.baseUrl}/v1/chat/completions`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: targetModel,
+        temperature: 0.25,
+        max_tokens: 260,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userContent },
+        ],
+      }),
+    },
+    45000,
+  );
+
+  if (!res.ok) {
+    const txt = await res.text().catch(() => '');
+    throw new Error(`${provider} returned ${res.status}: ${txt.slice(0, 180)}`);
+  }
+  const data = await res.json();
+  return {
+    provider,
+    model: targetModel,
+    latencyMs: Date.now() - startedAt,
+    answer: (data?.choices?.[0]?.message?.content || '').trim(),
+  };
 }

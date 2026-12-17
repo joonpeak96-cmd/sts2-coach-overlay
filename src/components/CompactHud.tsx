@@ -2,6 +2,7 @@ import React from 'react';
 import {
   AlertTriangle,
   Camera,
+  Cpu,
   Flame,
   Heart,
   Layers,
@@ -13,11 +14,19 @@ import {
   Skull,
   Sparkles,
   X,
+  Zap,
 } from 'lucide-react';
 import type { IncomingDamageResult } from '../engine/combatMath';
+import type { SolverLine } from '../engine/combatSolver';
 import type { DeckAnalysis, DraftRecommendation } from '../engine/draftEngine';
 import type { CampfireAdvice } from '../engine/strategyEngine';
-import type { OllamaScanReport, OllamaStatus, OverlayMode, RunState } from '../types/run';
+import type {
+  OllamaScanReport,
+  OllamaStatus,
+  OverlayMode,
+  RunState,
+  ScreenScanMode,
+} from '../types/run';
 import { formatDisplayName } from '../utils/formatText';
 
 interface CompactHudProps {
@@ -28,7 +37,9 @@ interface CompactHudProps {
   draft: DraftRecommendation;
   campfire: CampfireAdvice;
   liveIncoming: IncomingDamageResult | null;
+  liveBestTurnLine: SolverLine | null;
   hasOfferedCards: boolean;
+  scanMode: ScreenScanMode;
   ollamaStatus: OllamaStatus;
   isScanning: boolean;
   lastScan: OllamaScanReport | null;
@@ -48,7 +59,9 @@ export const CompactHud: React.FC<CompactHudProps> = ({
   draft,
   campfire,
   liveIncoming,
+  liveBestTurnLine,
   hasOfferedCards,
+  scanMode,
   ollamaStatus,
   isScanning,
   lastScan,
@@ -181,7 +194,42 @@ export const CompactHud: React.FC<CompactHudProps> = ({
         </div>
       )}
 
-      {/* Ollama Vision Call (crisp 2-line live screen readout) */}
+      {/* Beam-Search Best Turn Line (when live hand is active) */}
+      {liveBestTurnLine && liveBestTurnLine.steps.length > 0 && (
+        <div className="panel" style={{ padding: '7px 10px' }}>
+          <div className="compact-row" style={{ marginBottom: 2 }}>
+            <span
+              style={{
+                fontSize: 11,
+                color: 'var(--ash)',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 4,
+              }}
+            >
+              <Cpu size={11} color="var(--sage)" /> TURN SOLVER
+            </span>
+            <span
+              className={`badge ${
+                liveBestTurnLine.isLethal
+                  ? 'badge-sage'
+                  : liveBestTurnLine.hpLoss === 0
+                    ? 'badge-steel'
+                    : 'badge-brass'
+              }`}
+            >
+              {liveBestTurnLine.isLethal
+                ? 'LETHAL'
+                : `${liveBestTurnLine.hpLoss} HP LOSS`}
+            </span>
+          </div>
+          <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--ivory)' }}>
+            {liveBestTurnLine.steps.map((s) => s.cardName).join(' → ')}
+          </div>
+        </div>
+      )}
+
+      {/* Fast Screen Scan Call (Instant Windows OCR ~0.3s or Local VLM) */}
       <div className="panel" style={{ padding: '8px 10px' }}>
         <div className="compact-row" style={{ marginBottom: 4 }}>
           <span
@@ -193,7 +241,12 @@ export const CompactHud: React.FC<CompactHudProps> = ({
               gap: 4,
             }}
           >
-            <Camera size={11} color="var(--brass)" /> OLLAMA SCREEN SCAN
+            {scanMode === 'fast-ocr' ? (
+              <Zap size={11} color="var(--sage)" />
+            ) : (
+              <Camera size={11} color="var(--brass)" />
+            )}{' '}
+            {scanMode === 'fast-ocr' ? 'INSTANT OCR SCAN' : 'LOCAL VLM SCAN'}
           </span>
           {isElectron ? (
             <button
@@ -208,7 +261,7 @@ export const CompactHud: React.FC<CompactHudProps> = ({
             </button>
           ) : (
             <span className={`badge ${ollamaStatus.available ? 'badge-sage' : 'badge-muted'}`}>
-              {ollamaStatus.available ? 'Ready' : 'Local'}
+              {scanMode === 'fast-ocr' ? 'OCR' : ollamaStatus.available ? 'Ready' : 'Local'}
             </span>
           )}
         </div>
@@ -224,13 +277,16 @@ export const CompactHud: React.FC<CompactHudProps> = ({
               {lastScan.vision.enemyIntentSummary
                 ? `Intent: ${lastScan.vision.enemyIntentSummary} · `
                 : ''}
-              {lastScan.vision.screenType.replace('_', ' ')} · {(lastScan.latencyMs / 1000).toFixed(1)}s
+              {lastScan.vision.screenType.replace('_', ' ')} ·{' '}
+              {lastScan.latencyMs < 1000
+                ? `${lastScan.latencyMs}ms`
+                : `${(lastScan.latencyMs / 1000).toFixed(1)}s`}
             </div>
           </>
         ) : (
           <div className="muted" style={{ fontSize: 11.5 }}>
-            Press <strong>Ctrl+Shift+S</strong> on any reward, combat, or shop screen for an
-            instant local AI + Codex call.
+            Press <strong>Ctrl+Shift+S</strong> on any reward/combat screen — Instant OCR reads
+            cards in ~0.3s (0 VRAM).
           </div>
         )}
       </div>

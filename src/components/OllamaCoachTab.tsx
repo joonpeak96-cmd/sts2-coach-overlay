@@ -2,15 +2,24 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Bot,
   Camera,
+  Cpu,
   ImagePlus,
   Play,
   RefreshCw,
   Send,
   Sparkles,
   Swords,
+  Zap,
 } from 'lucide-react';
 import type { DraftRecommendation } from '../engine/draftEngine';
-import type { OllamaScanReport, OllamaStatus, RunState } from '../types/run';
+import type {
+  LocalAiProvider,
+  LocalRuntimeDiscovery,
+  OllamaScanReport,
+  OllamaStatus,
+  RunState,
+  ScreenScanMode,
+} from '../types/run';
 import type { CodexIndex } from '../utils/codexLookup';
 import { formatDisplayName } from '../utils/formatText';
 
@@ -18,6 +27,13 @@ interface OllamaCoachTabProps {
   run: RunState;
   codex: CodexIndex;
   draft: DraftRecommendation;
+  scanMode: ScreenScanMode;
+  onChangeScanMode: (mode: ScreenScanMode) => void;
+  aiProvider: LocalAiProvider;
+  onChangeAiProvider: (provider: LocalAiProvider) => void;
+  customBaseUrl: string;
+  onChangeCustomBaseUrl: (url: string) => void;
+  runtimeDiscovery: LocalRuntimeDiscovery | null;
   ollamaStatus: OllamaStatus;
   visionModel: string;
   chatModel: string;
@@ -37,6 +53,13 @@ interface OllamaCoachTabProps {
   onOpenDraftTab: () => void;
 }
 
+const PROVIDER_OPTIONS: Array<{ id: LocalAiProvider; label: string; portHint: string }> = [
+  { id: 'ollama', label: 'Ollama', portHint: ':11434' },
+  { id: 'llama-cpp', label: 'llama.cpp server', portHint: ':8080 (Fastest CPU)' },
+  { id: 'lm-studio', label: 'LM Studio', portHint: ':1234 (GUI)' },
+  { id: 'openai-compat', label: 'Custom OpenAI-Compat', portHint: 'Custom URL' },
+];
+
 const QUICK_QUESTIONS = [
   'How does my current deck beat this Act Boss, and what 2 card types should I hunt next?',
   'Should I take aggressive Elite paths or play safe for Campfires right now?',
@@ -47,6 +70,13 @@ export const OllamaCoachTab: React.FC<OllamaCoachTabProps> = ({
   run,
   codex,
   draft,
+  scanMode,
+  onChangeScanMode,
+  aiProvider,
+  onChangeAiProvider,
+  customBaseUrl,
+  onChangeCustomBaseUrl,
+  runtimeDiscovery,
   ollamaStatus,
   visionModel,
   chatModel,
@@ -69,7 +99,6 @@ export const OllamaCoachTab: React.FC<OllamaCoachTabProps> = ({
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const isElectron = Boolean(window.spireCoach?.isElectron);
 
-  // Support Ctrl+V pasting a screenshot directly in this tab (great for browser companion)
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       const items = e.clipboardData?.items;
@@ -103,100 +132,77 @@ export const OllamaCoachTab: React.FC<OllamaCoachTabProps> = ({
 
   return (
     <div className="grid-asymmetric">
-      {/* Left: Ollama Vision Screen Reader */}
+      {/* Left: Hybrid Instant OCR + Local VLM Screen Reader */}
       <section className="panel">
         <div className="panel-header">
           <div>
             <h2 className="panel-title">
-              <Camera size={15} />
-              Ollama Live Screen Reader
+              <Zap size={15} />
+              Screen Reader Engine (Instant OCR &amp; Local VLM)
             </h2>
             <span className="panel-subtitle">
-              Reads visible STS2 card rewards, hand &amp; enemy intents locally — then scores cards
-              with Spire Codex
+              Windows Native OCR runs in ~0.3s (0 VRAM, zero lag) and scores detected cards directly
+              against all 595 Spire Codex cards
             </span>
           </div>
           <div className="chip-row">
-            <span className={`badge ${ollamaStatus.available ? 'badge-sage' : 'badge-ochre'}`}>
-              {ollamaStatus.available ? 'Ollama Online' : 'Ollama Offline'}
+            <span className="badge badge-sage">
+              <Cpu size={11} />
+              {scanMode === 'fast-ocr' ? 'Fast OCR (~0.3s)' : 'Vision LLM'}
             </span>
             <button
               type="button"
               className="btn btn-sm"
               onClick={onRefreshStatus}
-              title="Re-check http://127.0.0.1:11434"
+              title="Re-probe local OCR, Ollama, llama.cpp, and LM Studio"
             >
               <RefreshCw size={12} />
             </button>
           </div>
         </div>
 
-        {/* Status / Start Banner */}
-        {!ollamaStatus.available && (
-          <div className="verdict-banner verdict-skip" style={{ marginBottom: 12 }}>
-            <div>
-              <div className="verdict-headline" style={{ fontSize: 13.5 }}>
-                Local Ollama Server Not Running
-              </div>
-              <div className="stone" style={{ fontSize: 12 }}>
-                {ollamaStatus.error || 'Start Ollama locally (127.0.0.1:11434) to enable live screen reading.'}
-              </div>
-            </div>
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
-              disabled={isStartingOllama}
-              onClick={onStartOllama}
-            >
-              <Play size={12} />
-              {isStartingOllama ? 'Starting...' : 'Start Ollama'}
-            </button>
-          </div>
-        )}
-
-        {/* Model Selection & Capture Controls */}
+        {/* Scan Mode Toggle */}
         <div className="grid-2" style={{ marginBottom: 12 }}>
-          <label className="kpi-box">
-            <span className="kpi-label">Vision Model (Screen Reader)</span>
-            <select
-              className="select"
-              style={{ width: '100%', marginTop: 4 }}
-              value={visionModel}
-              onChange={(e) => onChangeVisionModel(e.target.value)}
-            >
-              {ollamaStatus.models.length > 0 ? (
-                ollamaStatus.models.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))
-              ) : (
-                <option value={visionModel}>{visionModel}</option>
-              )}
-            </select>
-          </label>
+          <button
+            type="button"
+            className={`panel ${scanMode === 'fast-ocr' ? 'btn-active' : ''}`}
+            style={{ textAlign: 'left', cursor: 'pointer', padding: '10px 12px' }}
+            onClick={() => onChangeScanMode('fast-ocr')}
+          >
+            <div className="compact-row" style={{ marginBottom: 3 }}>
+              <strong style={{ color: 'var(--brass-bright)', fontSize: 12.5 }}>
+                <Zap size={12} style={{ verticalAlign: -2, marginRight: 4 }} />
+                Instant Windows OCR (Recommended)
+              </strong>
+              <span className="badge badge-sage">~0.3s · 0 VRAM</span>
+            </div>
+            <div className="muted" style={{ fontSize: 11.5 }}>
+              Native WinRT OCR + fuzzy Codex card matcher + deterministic Beam-Search combat math.
+              Zero GPU/CPU stutter on laptops.
+            </div>
+          </button>
 
-          <label className="kpi-box">
-            <span className="kpi-label">Fast Chat Model (Tactical Q&amp;A)</span>
-            <select
-              className="select"
-              style={{ width: '100%', marginTop: 4 }}
-              value={chatModel}
-              onChange={(e) => onChangeChatModel(e.target.value)}
-            >
-              {ollamaStatus.models.length > 0 ? (
-                ollamaStatus.models.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))
-              ) : (
-                <option value={chatModel}>{chatModel}</option>
-              )}
-            </select>
-          </label>
+          <button
+            type="button"
+            className={`panel ${scanMode === 'vlm' ? 'btn-active' : ''}`}
+            style={{ textAlign: 'left', cursor: 'pointer', padding: '10px 12px' }}
+            onClick={() => onChangeScanMode('vlm')}
+          >
+            <div className="compact-row" style={{ marginBottom: 3 }}>
+              <strong style={{ color: 'var(--ivory)', fontSize: 12.5 }}>
+                <Camera size={12} style={{ verticalAlign: -2, marginRight: 4 }} />
+                Local Vision LLM (VLM)
+              </strong>
+              <span className="badge badge-muted">Deep Visual</span>
+            </div>
+            <div className="muted" style={{ fontSize: 11.5 }}>
+              Sends screenshot to Ollama / LM Studio / llama.cpp vision model for non-text visual
+              screens (events, map layouts).
+            </div>
+          </button>
         </div>
 
+        {/* Capture Controls */}
         <div className="chip-row" style={{ marginBottom: 12 }}>
           {isElectron && (
             <button
@@ -205,8 +211,12 @@ export const OllamaCoachTab: React.FC<OllamaCoachTabProps> = ({
               disabled={isScanning}
               onClick={onScanScreen}
             >
-              <Camera size={14} />
-              {isScanning ? 'Scanning STS2 Screen...' : 'Scan STS2 Screen (Ctrl+Shift+S)'}
+              {scanMode === 'fast-ocr' ? <Zap size={14} /> : <Camera size={14} />}
+              {isScanning
+                ? 'Scanning STS2 Screen...'
+                : scanMode === 'fast-ocr'
+                  ? 'Instant OCR Scan (Ctrl+Shift+S)'
+                  : 'VLM Vision Scan (Ctrl+Shift+S)'}
             </button>
           )}
 
@@ -245,7 +255,7 @@ export const OllamaCoachTab: React.FC<OllamaCoachTabProps> = ({
           </div>
         )}
 
-        {/* Latest Vision Result */}
+        {/* Latest Scan Output */}
         {lastScan ? (
           <div className="panel" style={{ background: 'var(--bg-inset)' }}>
             <div className="compact-row" style={{ marginBottom: 8 }}>
@@ -255,7 +265,9 @@ export const OllamaCoachTab: React.FC<OllamaCoachTabProps> = ({
                 </span>
                 <span className="badge badge-muted">{lastScan.model}</span>
                 <span className="mono muted" style={{ fontSize: 11.5 }}>
-                  {(lastScan.latencyMs / 1000).toFixed(1)}s
+                  {lastScan.latencyMs < 1000
+                    ? `${lastScan.latencyMs}ms`
+                    : `${(lastScan.latencyMs / 1000).toFixed(1)}s`}
                 </span>
               </div>
               {lastScan.sourceName && (
@@ -322,28 +334,134 @@ export const OllamaCoachTab: React.FC<OllamaCoachTabProps> = ({
           </div>
         ) : (
           <div className="pattern-box">
-            Press <strong>Ctrl+Shift+S</strong> while playing Slay the Spire 2 (or paste any
-            screenshot with <strong>Ctrl+V</strong>) to let <code>{visionModel}</code> read the
-            screen and feed visible reward cards directly into Spire Coach&apos;s Codex scorer.
+            Press <strong>Ctrl+Shift+S</strong> on any STS2 Card Reward, Shop, Campfire, or Combat
+            screen. <strong>Instant Windows OCR</strong> reads card titles in ~0.3s and grades them
+            instantly using live Spire Codex win rates + your Beam-Search Turn Solver.
           </div>
         )}
       </section>
 
-      {/* Right: Fast Local Tactical Q&A */}
+      {/* Right: Multi-Runtime Local AI Tactical Coach (llama.cpp / LM Studio / Ollama) */}
       <section className="panel">
         <div className="panel-header">
           <div>
             <h2 className="panel-title">
               <Bot size={15} />
-              Local Tactical Coach ({chatModel})
+              Local AI Runtime &amp; Tactical Coach
             </h2>
             <span className="panel-subtitle">
-              Grounded in your live {formatDisplayName(run.characterId)} save, deck pillars &amp; Act{' '}
-              {run.actNumber} Boss
+              Supports <code>llama.cpp</code> server, LM Studio, Ollama &amp; OpenAI-compatible local
+              servers
             </span>
           </div>
+          <span className={`badge ${ollamaStatus.available ? 'badge-sage' : 'badge-ochre'}`}>
+            {ollamaStatus.available ? `${aiProvider} Online` : `${aiProvider} Offline`}
+          </span>
         </div>
 
+        {/* Provider Runtime Selector */}
+        <div className="subtabs" style={{ marginBottom: 10 }}>
+          {PROVIDER_OPTIONS.map((p) => {
+            const detected =
+              p.id !== 'openai-compat' ? runtimeDiscovery?.runtimes?.[p.id]?.available : false;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                className={`btn btn-sm ${aiProvider === p.id ? 'btn-active' : ''}`}
+                onClick={() => onChangeAiProvider(p.id)}
+              >
+                {p.label}
+                {detected ? ' ●' : ''}
+              </button>
+            );
+          })}
+        </div>
+
+        {aiProvider === 'openai-compat' && (
+          <div style={{ marginBottom: 10 }}>
+            <input
+              type="text"
+              className="input input-mono"
+              style={{ width: '100%' }}
+              placeholder="http://127.0.0.1:1234"
+              value={customBaseUrl}
+              onChange={(e) => onChangeCustomBaseUrl(e.target.value)}
+            />
+          </div>
+        )}
+
+        {/* Models & Start button */}
+        <div className="grid-2" style={{ marginBottom: 10 }}>
+          <label className="kpi-box">
+            <span className="kpi-label">Chat Model (Tactical Q&amp;A)</span>
+            <select
+              className="select"
+              style={{ width: '100%', marginTop: 4 }}
+              value={chatModel}
+              onChange={(e) => onChangeChatModel(e.target.value)}
+            >
+              {ollamaStatus.models.length > 0 ? (
+                ollamaStatus.models.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))
+              ) : (
+                <option value={chatModel}>{chatModel}</option>
+              )}
+            </select>
+          </label>
+
+          <label className="kpi-box">
+            <span className="kpi-label">Vision Model (Optional VLM)</span>
+            <select
+              className="select"
+              style={{ width: '100%', marginTop: 4 }}
+              value={visionModel}
+              onChange={(e) => onChangeVisionModel(e.target.value)}
+            >
+              {ollamaStatus.models.length > 0 ? (
+                ollamaStatus.models.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))
+              ) : (
+                <option value={visionModel}>{visionModel}</option>
+              )}
+            </select>
+          </label>
+        </div>
+
+        {!ollamaStatus.available && aiProvider === 'ollama' && (
+          <div className="verdict-banner verdict-skip" style={{ marginBottom: 10, padding: '8px 10px' }}>
+            <div className="stone" style={{ fontSize: 12 }}>
+              Ollama not running on <code>127.0.0.1:11434</code>.
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              disabled={isStartingOllama}
+              onClick={onStartOllama}
+            >
+              <Play size={12} />
+              {isStartingOllama ? 'Starting...' : 'Start Ollama'}
+            </button>
+          </div>
+        )}
+
+        {!ollamaStatus.available && aiProvider !== 'ollama' && (
+          <div className="pattern-box" style={{ marginBottom: 10, fontSize: 11.5 }}>
+            {aiProvider === 'llama-cpp'
+              ? 'Start llama.cpp server: llama-server -m your-model.gguf --port 8080 -t 4 (faster CPU inference than Ollama).'
+              : aiProvider === 'lm-studio'
+                ? 'Open LM Studio → Local Server → Start Server on http://127.0.0.1:1234.'
+                : 'Point the URL above to any OpenAI-compatible local server (/v1/chat/completions).'}
+          </div>
+        )}
+
+        {/* Quick Questions */}
         <div className="chip-row" style={{ marginBottom: 10 }}>
           {QUICK_QUESTIONS.map((q, idx) => (
             <button
@@ -359,7 +477,7 @@ export const OllamaCoachTab: React.FC<OllamaCoachTabProps> = ({
           ))}
         </div>
 
-        <form onSubmit={handleSubmitQuestion} style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+        <form onSubmit={handleSubmitQuestion} style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
           <input
             type="text"
             className="input"
@@ -374,10 +492,11 @@ export const OllamaCoachTab: React.FC<OllamaCoachTabProps> = ({
           </button>
         </form>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 360, overflowY: 'auto' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 300, overflowY: 'auto' }}>
           {qaHistory.length === 0 ? (
-            <div className="muted" style={{ fontSize: 12, padding: '16px 4px', textAlign: 'center' }}>
-              Ask any question above — runs 100% locally via Ollama with zero external API keys.
+            <div className="muted" style={{ fontSize: 12, padding: '12px 4px', textAlign: 'center' }}>
+              Grounded in your live {formatDisplayName(run.characterId)} run — runs 100% locally via{' '}
+              <code>{aiProvider}</code>.
             </div>
           ) : (
             qaHistory.map((item, idx) => (

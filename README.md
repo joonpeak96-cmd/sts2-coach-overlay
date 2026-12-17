@@ -16,10 +16,12 @@
   - Starts in a slim, non-blocking **Compact HUD** docked to the top-right edge (with **Mini Pill**, **Dock Left/Right**, and **Full Panel** toggles so it never covers your hand or reward cards)
   - `Ctrl/Cmd+Shift+O`: Show / Hide overlay
   - `Ctrl/Cmd+Shift+L`: Toggle click-through lock (`setIgnoreMouseEvents(true, { forward: true })`)
-  - `Ctrl/Cmd+Shift+S`: **Scan STS2 Screen with local Ollama** (`qwen2.5vl:3b` or any installed Ollama vision model) to read visible card rewards, hand, and enemy intents and feed detected reward cards straight into Spire Codex's PICK/SKIP scorer
+  - `Ctrl/Cmd+Shift+S`: **Instant Screen Scan** — defaults to **Windows Native WinRT OCR (~0.3s, 0 VRAM, zero game lag)** feeding matched card names directly into Spire Codex's PICK/SKIP scorer, with optional Local Vision LLM mode
   - Live opacity slider and close (`×`) button
-- **Local Ollama Vision & Tactical Coach** (`server/ollamaClient.mjs`):
-  - Connects to your local Ollama server (`http://127.0.0.1:11434`, auto-startable from the overlay) for 100% private, zero-cloud screen scanning and run-aware tactical Q&A.
+- **Deterministic Beam-Search Combat Turn Solver** (`src/engine/combatSolver.ts`):
+  - Inspired by top STS2/STS solvers (`CombatSolver`, `spire-mentor`), runs a <5ms CPU beam search over your hand, energy, and enemies to find exact Lethal lines, 0-HP-loss lines, and optimal buff/Vulnerable play ordering.
+- **Multi-Runtime Local AI Support** (`server/ollamaClient.mjs`, `server/ocrEngine.mjs`):
+  - Works with **Windows Native OCR** (default for screen reading), **`llama.cpp` `llama-server`** (`:8080`, fastest CPU/GPU GGUF inference), **LM Studio** (`:1234`), **Ollama** (`:11434`, auto-startable), or any custom OpenAI-compatible local endpoint.
 - **Zero-Mod Read-Only Save Watcher** (`server/saveWatcher.mjs`):
   - Auto-discovers and watches `current_run.save`, `current_run_mp.save`, `history/*.run`, and optional `spire_coach_live.json` across Windows (`%APPDATA%\SlayTheSpire2\steam\*\profile*\saves`), macOS (`~/Library/Application Support/SlayTheSpire2/...`), and Linux / Steam Deck (native `~/.local/share/SlayTheSpire2` + Proton `compatdata/2868840`).
   - Supports real STS2 save schema v14–v22 (`CARD.*`, `RELIC.*`, `POTION.*`, `CHARACTER.*`, `ENCOUNTER.*`, enchantments, `map_point_history`, `visited_map_coords`, and nested `acts[].rooms`).

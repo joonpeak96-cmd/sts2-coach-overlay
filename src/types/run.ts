@@ -110,14 +110,27 @@ export interface WatcherBridgePayload {
 }
 
 export type OverlayMode = 'mini' | 'compact' | 'expanded';
+export type LocalAiProvider = 'ollama' | 'llama-cpp' | 'lm-studio' | 'openai-compat';
+export type ScreenScanMode = 'fast-ocr' | 'vlm';
 
 export interface OllamaStatus {
+  provider?: LocalAiProvider;
   available: boolean;
   baseUrl: string;
   models: string[];
   visionModel: string;
   chatModel: string;
   error: string | null;
+}
+
+export interface LocalRuntimeDiscovery {
+  nativeOcrAvailable: boolean;
+  recommendedScreenMode: ScreenScanMode;
+  runtimes: {
+    ollama: OllamaStatus;
+    'llama-cpp': OllamaStatus;
+    'lm-studio': OllamaStatus;
+  };
 }
 
 export interface OllamaVisionResult {
@@ -135,6 +148,7 @@ export interface OllamaVisionResult {
 
 export interface OllamaScanReport {
   timestamp: string;
+  mode?: ScreenScanMode;
   model: string;
   latencyMs: number;
   sourceName?: string;
@@ -162,26 +176,56 @@ export interface ElectronSpireCoachAPI {
   closeWindow?: () => Promise<void>;
   getSaveState: () => Promise<WatcherBridgePayload | null>;
   rescanSaves: () => Promise<WatcherBridgePayload | null>;
-  getOllamaStatus?: (baseUrl?: string) => Promise<OllamaStatus>;
+  getOllamaStatus?: (payload?: string | { provider: LocalAiProvider; baseUrl?: string }) => Promise<OllamaStatus>;
+  detectLocalRuntimes?: (customUrls?: Record<string, string>) => Promise<LocalRuntimeDiscovery>;
   startOllama?: (baseUrl?: string) => Promise<OllamaStatus>;
+  scanScreenWithOcr?: () => Promise<{
+    engine: string;
+    latencyMs: number;
+    text: string;
+    width: number;
+    height: number;
+    lines: Array<{ text: string; x: number; y: number; w: number; h: number }>;
+    sourceName?: string;
+    captureType?: string;
+  }>;
+  scanImageWithOcr?: (imageBase64: string) => Promise<{
+    engine: string;
+    latencyMs: number;
+    text: string;
+    width: number;
+    height: number;
+    lines: Array<{ text: string; x: number; y: number; w: number; h: number }>;
+  }>;
   scanScreenWithOllama?: (payload: {
+    mode?: ScreenScanMode;
+    provider?: LocalAiProvider;
     model?: string;
     runContext: Record<string, unknown>;
     baseUrl?: string;
   }) => Promise<{
-    model: string;
+    mode?: ScreenScanMode;
+    provider?: LocalAiProvider;
+    model?: string;
+    engine?: string;
     latencyMs: number;
-    rawContent: string;
+    rawContent?: string;
+    text?: string;
+    width?: number;
+    height?: number;
+    lines?: Array<{ text: string; x: number; y: number; w: number; h: number }>;
     sourceName?: string;
     captureType?: string;
   }>;
   askOllamaCoach?: (payload: {
     question: string;
+    provider?: LocalAiProvider;
     model?: string;
     runContext: Record<string, unknown>;
     imageBase64?: string | null;
     baseUrl?: string;
   }) => Promise<{
+    provider?: LocalAiProvider;
     model: string;
     latencyMs: number;
     answer: string;

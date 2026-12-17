@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Calculator, Dices, Plus, Shield, Swords, Trash2 } from 'lucide-react';
+import { AlertTriangle, Calculator, Cpu, Dices, Plus, Shield, Swords, Trash2 } from 'lucide-react';
 import {
   calculateBlockOutput,
   calculateDrawOddsWithReshuffle,
   calculateIncomingCombatMath,
   type IncomingAttackInput,
 } from '../engine/combatMath';
+import { solveCombatTurn } from '../engine/combatSolver';
 import { isBlockCard } from '../engine/draftEngine';
 import type { DeckCardInstance, RunState } from '../types/run';
 import type { CodexIndex } from '../utils/codexLookup';
@@ -47,6 +48,11 @@ export const CombatMathTab: React.FC<CombatMathTabProps> = ({ run, codex }) => {
   const [playerDex, setPlayerDex] = useState(
     run.liveCombat?.playerPowers.find((p) => p.id === 'DEXTERITY')?.amount ?? 0,
   );
+  const [playerStrength, setPlayerStrength] = useState(
+    run.liveCombat?.playerPowers.find((p) => p.id === 'STRENGTH')?.amount ?? 0,
+  );
+  const [solverEnergy, setSolverEnergy] = useState(run.liveCombat?.energy ?? 3);
+  const [enemyHp, setEnemyHp] = useState(run.liveCombat?.enemies[0]?.currentHp ?? 88);
   const [sampleCardBlock, setSampleCardBlock] = useState(8);
 
   const [attacks, setAttacks] = useState<IncomingAttackInput[]>([
@@ -97,6 +103,9 @@ export const CombatMathTab: React.FC<CombatMathTabProps> = ({ run, codex }) => {
       setPlayerVuln(isVuln);
       setPlayerFrail(isFrail);
       setPlayerDex(dex);
+      setPlayerStrength(live.playerPowers.find((p) => p.id === 'STRENGTH')?.amount ?? 0);
+      setSolverEnergy(live.energy);
+      setEnemyHp(live.enemies[0]?.currentHp ?? 88);
 
       if (live.enemies.length > 0) {
         setAttacks(
@@ -119,6 +128,9 @@ export const CombatMathTab: React.FC<CombatMathTabProps> = ({ run, codex }) => {
       setPlayerVuln(false);
       setPlayerFrail(false);
       setPlayerDex(0);
+      setPlayerStrength(0);
+      setSolverEnergy(3);
+      setEnemyHp(run.actNumber === 1 ? 68 : run.actNumber === 2 ? 120 : 190);
       setUseLivePiles(false);
       const half = Math.max(4, Math.floor(run.deck.length * 0.55));
       setManualDrawSize(half);
@@ -224,11 +236,66 @@ export const CombatMathTab: React.FC<CombatMathTabProps> = ({ run, codex }) => {
     }));
   }, [pileCounts, drawsToSimulate, pinnedCardId, codex]);
 
+  // Deterministic Beam-Search Combat Turn Solver (<5ms on CPU)
+  const solverHand = useMemo(() => {
+    if (run.liveCombat?.active && run.liveCombat.hand.length > 0) {
+      return run.liveCombat.hand;
+    }
+    return run.deck.slice(0, 5);
+  }, [run.liveCombat, run.deck]);
+
+  const turnSolution = useMemo(() => {
+    const solverEnemies = effectiveAttacks.map((atk, idx) => ({
+      id: atk.id,
+      name: atk.label,
+      hp: idx === 0 ? Math.max(1, enemyHp) : Math.max(1, Math.round(enemyHp * 0.7)),
+      block: run.liveCombat?.enemies[idx]?.block ?? 0,
+      intentDamage: atk.baseDamage,
+      intentHits: atk.hits,
+      strength: atk.enemyStrength,
+      weak: atk.enemyWeak,
+      vulnerable: false,
+    }));
+
+    return solveCombatTurn(
+      solverHand,
+      {
+        hp: playerHp,
+        maxHp: run.maxHp,
+        block: playerBlock,
+        energy: solverEnergy,
+        stars: run.liveCombat?.stars ?? 0,
+        strength: playerStrength,
+        dexterity: playerDex,
+        weak: false,
+        vulnerable: playerVuln,
+        frail: playerFrail,
+      },
+      solverEnemies,
+      codex,
+    );
+  }, [
+    effectiveAttacks,
+    enemyHp,
+    run.liveCombat,
+    run.maxHp,
+    solverHand,
+    playerHp,
+    playerBlock,
+    solverEnergy,
+    playerStrength,
+    playerDex,
+    playerVuln,
+    playerFrail,
+    codex,
+  ]);
+
   const updateAttack = (id: string, patch: Partial<IncomingAttackInput>) => {
     setAttacks((prev) => prev.map((a) => (a.id === id ? { ...a, ...patch } : a)));
   };
 
   return (
+    <>
     <div className="grid-asymmetric">
       {/* Left: Exact Incoming Damage Calculator */}
       <section className="panel">
@@ -666,5 +733,153 @@ export const CombatMathTab: React.FC<CombatMathTabProps> = ({ run, codex }) => {
         )}
       </section>
     </div>
+
+    {/* Beam-Search Combat Turn Solver (0 VRAM, <5ms CPU play-order optimizer) */}
+    <section className="panel">
+      <div className="panel-header">
+        <div>
+          <h2 className="panel-title">
+            <Cpu size={15} />
+            Beam-Search Combat Turn Solver
+          </h2>
+          <span className="panel-subtitle">
+            Deterministic play-order optimizer (buff/Vulnerable sequencing, lethal check &amp; HP preservation) ·{' '}
+            {turnSolution.statesExplored} lines searched in {turnSolution.solveTimeMs}ms (0% GPU)
+          </span>
+        </div>
+        <div className="chip-row">
+          <label className="metric-pill">
+            <span>Energy</span>
+            <input
+              type="number"
+              className="input input-mono"
+              style={{ width: 46, padding: '2px 5px' }}
+              min={0}
+              max={10}
+              value={solverEnergy}
+              onChange={(e) => setSolverEnergy(Math.max(0, Number(e.target.value) || 0))}
+            />
+          </label>
+          <label className="metric-pill">
+            <span>Str</span>
+            <input
+              type="number"
+              className="input input-mono"
+              style={{ width: 46, padding: '2px 5px' }}
+              value={playerStrength}
+              onChange={(e) => setPlayerStrength(Number(e.target.value) || 0)}
+            />
+          </label>
+          <label className="metric-pill">
+            <span>Target HP</span>
+            <input
+              type="number"
+              className="input input-mono"
+              style={{ width: 58, padding: '2px 5px' }}
+              min={1}
+              value={enemyHp}
+              onChange={(e) => setEnemyHp(Math.max(1, Number(e.target.value) || 1))}
+            />
+          </label>
+        </div>
+      </div>
+
+      <div
+        className={`verdict-banner ${
+          turnSolution.bestLine.isLethal || turnSolution.bestLine.hpLoss === 0
+            ? 'verdict-pick'
+            : 'verdict-skip'
+        }`}
+      >
+        <div>
+          <div className="verdict-headline" style={{ fontSize: 14.5 }}>
+            #1 OPTIMAL LINE: {turnSolution.bestLine.summary}
+          </div>
+          <div className="stone" style={{ fontSize: 12 }}>
+            Hand evaluated ({run.liveCombat?.active ? 'Live Hand' : 'Sample 5-card draw from deck'}):{' '}
+            {solverHand
+              .map((c) => `${codex.getCard(c.id)?.name ?? formatDisplayName(c.id)}${c.upgraded ? '+' : ''}`)
+              .join(', ')}
+          </div>
+        </div>
+        <span
+          className={`badge ${
+            turnSolution.bestLine.isLethal
+              ? 'badge-sage'
+              : turnSolution.bestLine.hpLoss === 0
+                ? 'badge-steel'
+                : 'badge-brass'
+          }`}
+        >
+          {turnSolution.bestLine.isLethal
+            ? 'EXACT LETHAL'
+            : turnSolution.bestLine.hpLoss === 0
+              ? '0 HP LOSS'
+              : `${turnSolution.bestLine.hpLoss} HP LOSS`}
+        </span>
+      </div>
+
+      <table className="data-table">
+        <thead>
+          <tr>
+            <th>Rank</th>
+            <th>Ordered Card Sequence</th>
+            <th style={{ textAlign: 'right' }}>Damage</th>
+            <th style={{ textAlign: 'right' }}>Block</th>
+            <th style={{ textAlign: 'right' }}>HP Loss</th>
+            <th style={{ textAlign: 'right' }}>Energy Left</th>
+          </tr>
+        </thead>
+        <tbody>
+          {turnSolution.topLines.map((line, idx) => (
+            <tr key={idx}>
+              <td>
+                <span className={`badge ${idx === 0 ? 'badge-sage' : 'badge-muted'}`}>
+                  #{idx + 1}
+                </span>
+              </td>
+              <td>
+                {line.steps.length === 0 ? (
+                  <span className="muted">End Turn</span>
+                ) : (
+                  <span>
+                    {line.steps.map((s, si) => (
+                      <span key={`${s.cardUid}-${si}`}>
+                        {si > 0 ? ' → ' : ''}
+                        <strong>{s.cardName}</strong>
+                        <span className="muted" style={{ fontSize: 11 }}>
+                          {' '}
+                          ({s.effectNote})
+                        </span>
+                      </span>
+                    ))}
+                  </span>
+                )}
+              </td>
+              <td className="mono" style={{ textAlign: 'right', color: 'var(--crimson)' }}>
+                {line.totalDamageDealt}
+              </td>
+              <td className="mono" style={{ textAlign: 'right', color: 'var(--steel)' }}>
+                +{line.totalBlockGained}
+              </td>
+              <td
+                className="mono"
+                style={{
+                  textAlign: 'right',
+                  fontWeight: 700,
+                  color: line.hpLoss === 0 ? 'var(--sage)' : 'var(--ochre)',
+                }}
+              >
+                {line.hpLoss}
+              </td>
+              <td className="mono muted" style={{ textAlign: 'right' }}>
+                {line.energyLeft}E
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+    </>
   );
 };

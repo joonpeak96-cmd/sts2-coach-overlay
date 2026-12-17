@@ -12,8 +12,11 @@ contextBridge.exposeInMainWorld('spireCoach', {
   closeWindow: () => ipcRenderer.invoke('overlay:close'),
   getSaveState: () => ipcRenderer.invoke('saves:get-state'),
   rescanSaves: () => ipcRenderer.invoke('saves:rescan'),
-  getOllamaStatus: (baseUrl) => ipcRenderer.invoke('ollama:status', baseUrl),
+  getOllamaStatus: (payload) => ipcRenderer.invoke('ollama:status', payload),
+  detectLocalRuntimes: (customUrls) => ipcRenderer.invoke('ai:detect-runtimes', customUrls),
   startOllama: (baseUrl) => ipcRenderer.invoke('ollama:start', baseUrl),
+  scanScreenWithOcr: () => ipcRenderer.invoke('ocr:scan-screen'),
+  scanImageWithOcr: (imageBase64) => ipcRenderer.invoke('ocr:scan-image', imageBase64),
   scanScreenWithOllama: (payload) => ipcRenderer.invoke('ollama:scan-screen', payload),
   askOllamaCoach: (payload) => ipcRenderer.invoke('ollama:ask', payload),
   onOverlayState: (callback) => {

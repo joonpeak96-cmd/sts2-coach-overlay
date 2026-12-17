@@ -6,10 +6,12 @@
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isNativeOcrSupported, runNativeOcrOnBase64 } from './ocrEngine.mjs';
 import {
   analyzeScreenWithOllama,
   askOllamaCoach,
-  getOllamaStatus,
+  detectAllLocalRuntimes,
+  getProviderStatus,
   startOllamaServer,
 } from './ollamaClient.mjs';
 import { SaveWatcher } from './saveWatcher.mjs';
@@ -115,8 +117,9 @@ export function startBridgeServer(options = {}) {
     }
 
     if (req.method === 'GET' && url.pathname === '/api/ollama/status') {
+      const provider = url.searchParams.get('provider') || 'ollama';
       const baseUrl = url.searchParams.get('baseUrl') || undefined;
-      getOllamaStatus(baseUrl)
+      getProviderStatus(provider, baseUrl)
         .then((status) => {
           res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(JSON.stringify(status));
@@ -124,6 +127,33 @@ export function startBridgeServer(options = {}) {
         .catch((err) => {
           res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(JSON.stringify({ available: false, error: err?.message || 'Status check failed' }));
+        });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/ai/runtimes') {
+      detectAllLocalRuntimes()
+        .then((info) => {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify(info));
+        })
+        .catch((err) => {
+          res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ nativeOcrAvailable: isNativeOcrSupported(), error: err?.message }));
+        });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/ocr/scan-image') {
+      readJsonBody(req)
+        .then((body) => runNativeOcrOnBase64(body.imageBase64))
+        .then((result) => {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify(result));
+        })
+        .catch((err) => {
+          res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: err?.message || 'Native OCR failed' }));
         });
       return;
     }

@@ -12,10 +12,12 @@
 import { app, BrowserWindow, desktopCapturer, globalShortcut, ipcMain, screen } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isNativeOcrSupported, runNativeOcrOnBase64 } from '../server/ocrEngine.mjs';
 import {
   analyzeScreenWithOllama,
   askOllamaCoach,
-  getOllamaStatus,
+  detectAllLocalRuntimes,
+  getProviderStatus,
   startOllamaServer,
 } from '../server/ollamaClient.mjs';
 import { SaveWatcher } from '../server/saveWatcher.mjs';
@@ -275,23 +277,56 @@ function registerIpc() {
     return saveWatcher.getState();
   });
 
-  ipcMain.handle('ollama:status', async (_event, baseUrl) => {
-    return getOllamaStatus(baseUrl);
+  ipcMain.handle('ollama:status', async (_event, payload) => {
+    if (typeof payload === 'string' || !payload) {
+      return getProviderStatus('ollama', payload);
+    }
+    return getProviderStatus(payload.provider || 'ollama', payload.baseUrl);
+  });
+
+  ipcMain.handle('ai:detect-runtimes', async (_event, customUrls) => {
+    return detectAllLocalRuntimes(customUrls || {});
   });
 
   ipcMain.handle('ollama:start', async (_event, baseUrl) => {
     return startOllamaServer(baseUrl);
   });
 
+  ipcMain.handle('ocr:scan-screen', async () => {
+    const capture = await captureGameScreenshot();
+    const ocr = await runNativeOcrOnBase64(capture.imageBase64);
+    return {
+      ...ocr,
+      sourceName: capture.sourceName,
+      captureType: capture.captureType,
+    };
+  });
+
+  ipcMain.handle('ocr:scan-image', async (_event, imageBase64) => {
+    return runNativeOcrOnBase64(imageBase64);
+  });
+
   ipcMain.handle('ollama:scan-screen', async (_event, payload = {}) => {
     const capture = await captureGameScreenshot();
+    if (payload.mode === 'fast-ocr' && isNativeOcrSupported()) {
+      const ocr = await runNativeOcrOnBase64(capture.imageBase64);
+      return {
+        mode: 'fast-ocr',
+        ...ocr,
+        sourceName: capture.sourceName,
+        captureType: capture.captureType,
+      };
+    }
+
     const analysis = await analyzeScreenWithOllama({
       imageBase64: capture.imageBase64,
+      provider: payload.provider || 'ollama',
       model: payload.model,
       runContext: payload.runContext,
       baseUrl: payload.baseUrl,
     });
     return {
+      mode: 'vlm',
       ...analysis,
       sourceName: capture.sourceName,
       captureType: capture.captureType,
