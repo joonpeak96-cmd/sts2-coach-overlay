@@ -34,6 +34,17 @@ const STS2_DECISION_JSON_SCHEMA = {
 
 const OLLAMA_KEEP_ALIVE = '30m';
 
+// Proven CPU-safe environment flags for running Ollama smoothly alongside Slay the Spire 2:
+//  - OLLAMA_NUM_PARALLEL=1      : cuts KV cache allocation 4x vs default (4 slots)
+//  - OLLAMA_MAX_LOADED_MODELS=1 : prevents multiple models from thrashing laptop RAM
+//  - OLLAMA_KEEP_ALIVE=30m      : keeps custom STS2 model warm in RAM across floors
+// (Note: deliberately avoids Flash-Attention / q8_0 KV cache which can stall AVX2 CPU-only laptops.)
+export const OLLAMA_OPTIMIZED_ENV = {
+  OLLAMA_NUM_PARALLEL: '1',
+  OLLAMA_MAX_LOADED_MODELS: '1',
+  OLLAMA_KEEP_ALIVE: OLLAMA_KEEP_ALIVE,
+};
+
 // Fast in-memory LRU caches: avoids repeating identical status probes and identical floor decisions
 const DECISION_CACHE = new Map();
 const MAX_DECISION_CACHE = 40;
@@ -252,6 +263,10 @@ export async function startOllamaServer(baseUrl = DEFAULT_OLLAMA_URL) {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
+      env: {
+        ...process.env,
+        ...OLLAMA_OPTIMIZED_ENV,
+      },
     });
     child.unref();
   } catch (err) {
@@ -392,9 +407,10 @@ export async function askSts2Decision({
           format: STS2_DECISION_JSON_SCHEMA,
           keep_alive: OLLAMA_KEEP_ALIVE,
           options: {
-            temperature: 0.15,
-            num_predict: isFast ? 140 : 180,
-            num_ctx: isFast ? 2048 : 3072,
+            temperature: 0.1,
+            num_predict: isFast ? 95 : 135,
+            num_ctx: isFast ? 1024 : 2048,
+            num_batch: 256,
             num_thread: 4,
           },
           messages: [{ role: 'user', content: ragPrompt }],
