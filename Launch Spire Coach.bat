@@ -35,6 +35,11 @@ if not exist "%~dp0dist\index.html" (
   )
 )
 
+REM Tune Ollama for fast, low-RAM CPU play alongside Slay the Spire 2
+set "OLLAMA_NUM_PARALLEL=1"
+set "OLLAMA_MAX_LOADED_MODELS=1"
+set "OLLAMA_KEEP_ALIVE=30m"
+
 echo [Spire Coach] Launching Always-On-Top Slim Overlay...
 echo Hotkeys: Ctrl+Shift+S (Ollama Scan Screen) ^| Ctrl+Shift+O (Show/Hide) ^| Ctrl+Shift+L (Click-Through Lock)
 start "" "%~dp0node_modules\electron\dist\electron.exe" "%~dp0electron\main.mjs"
