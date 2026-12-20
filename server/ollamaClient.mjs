@@ -15,7 +15,47 @@ import { isNativeOcrSupported } from './ocrEngine.mjs';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 export const CUSTOM_STS2_MODEL_NAME = 'spire-coach-sts2';
+export const CUSTOM_STS2_FAST_MODEL_NAME = 'spire-coach-sts2:fast';
 export const DEFAULT_OLLAMA_URL = process.env.OLLAMA_HOST || 'http://127.0.0.1:11434';
+const STS2_DECISION_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    verdict: { type: 'string' },
+    confidence: { type: 'string', enum: ['HIGH', 'MEDIUM', 'LOW'] },
+    primary_call: { type: 'string' },
+    reasons: {
+      type: 'array',
+      items: { type: 'string' },
+    },
+    watch_out: { type: 'string' },
+  },
+  required: ['verdict', 'confidence', 'primary_call', 'reasons', 'watch_out'],
+};
+
+const OLLAMA_KEEP_ALIVE = '30m';
+
+// Fast in-memory LRU caches: avoids repeating identical status probes and identical floor decisions
+const DECISION_CACHE = new Map();
+const MAX_DECISION_CACHE = 40;
+let statusCache = new Map();
+
+function getCachedDecision(key) {
+  const hit = DECISION_CACHE.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.ts > 5 * 60_000) {
+    DECISION_CACHE.delete(key);
+    return null;
+  }
+  return hit.value;
+}
+
+function setCachedDecision(key, value) {
+  if (DECISION_CACHE.size >= MAX_DECISION_CACHE) {
+    const oldestKey = DECISION_CACHE.keys().next().value;
+    if (oldestKey) DECISION_CACHE.delete(oldestKey);
+  }
+  DECISION_CACHE.set(key, { ts: Date.now(), value });
+}
 
 export const PROVIDER_DEFAULTS = {
   ollama: 'http://127.0.0.1:11434',
@@ -32,7 +72,10 @@ export function pickDefaultModels(models = []) {
     .map((m) => (typeof m === 'string' ? m : m?.name || m?.id))
     .filter(Boolean);
 
-  const customSts2Model = names.find((n) => /^spire-coach-sts2(?::|$)/i.test(n)) || null;
+  // Prefer turbo `spire-coach-sts2:fast` (0.5b, ~3-4x faster on CPU), then `spire-coach-sts2:latest`
+  const customFastModel = names.find((n) => /^spire-coach-sts2:fast$/i.test(n)) || null;
+  const customStdModel = names.find((n) => /^spire-coach-sts2(?::latest)?$/i.test(n)) || null;
+  const customSts2Model = customFastModel || customStdModel;
 
   const visionModel =
     names.find((n) => /qwen.*vl/i.test(n)) ||
@@ -42,7 +85,7 @@ export function pickDefaultModels(models = []) {
 
   const chatModel =
     customSts2Model ||
-    names.find((n) => !VISION_MODEL_PATTERN.test(n) && /1\.5b|3b|7b|8b/i.test(n)) ||
+    names.find((n) => !VISION_MODEL_PATTERN.test(n) && /0\.5b|1\.5b|3b|7b|8b/i.test(n)) ||
     names.find((n) => !VISION_MODEL_PATTERN.test(n) && /qwen|llama|mistral|gemma|phi|smol/i.test(n)) ||
     names.find((n) => !VISION_MODEL_PATTERN.test(n)) ||
     visionModel;
@@ -51,7 +94,7 @@ export function pickDefaultModels(models = []) {
     visionModel,
     chatModel,
     customModelReady: Boolean(customSts2Model),
-    customModelName: customSts2Model || CUSTOM_STS2_MODEL_NAME,
+    customModelName: customSts2Model || CUSTOM_STS2_FAST_MODEL_NAME,
     models: names,
   };
 }
@@ -80,26 +123,38 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 2500) {
   }
 }
 
-export async function getProviderStatus(provider = 'ollama', baseUrl) {
+export async function getProviderStatus(provider = 'ollama', baseUrl, { bypassCache = false } = {}) {
   const url = normalizeBaseUrl(provider, baseUrl);
+  const cacheKey = `${provider}|${url}`;
+  if (!bypassCache) {
+    const cached = statusCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < 3000) {
+      return cached.value;
+    }
+  }
+
+  const save = (val) => {
+    statusCache.set(cacheKey, { ts: Date.now(), value: val });
+    return val;
+  };
 
   if (provider === 'ollama') {
     try {
       const res = await fetchWithTimeout(`${url}/api/tags`, {}, 2200);
       if (!res.ok) {
-        return {
+        return save({
           provider,
           available: false,
           baseUrl: url,
           models: [],
           visionModel: 'qwen2.5vl:3b',
-          chatModel: 'qwen2.5:1.5b',
+          chatModel: 'spire-coach-sts2:fast',
           error: `Ollama HTTP ${res.status}`,
-        };
+        });
       }
       const json = await res.json();
       const picked = pickDefaultModels(json.models || []);
-      return {
+      return save({
         provider,
         available: true,
         baseUrl: url,
@@ -109,17 +164,17 @@ export async function getProviderStatus(provider = 'ollama', baseUrl) {
         customModelReady: picked.customModelReady,
         customModelName: picked.customModelName,
         error: null,
-      };
+      });
     } catch (err) {
-      return {
+      return save({
         provider,
         available: false,
         baseUrl: url,
         models: [],
         visionModel: 'qwen2.5vl:3b',
-        chatModel: 'qwen2.5:1.5b',
+        chatModel: 'spire-coach-sts2:fast',
         error: err?.name === 'AbortError' ? 'Ollama connection timed out' : 'Ollama server not running',
-      };
+      });
     }
   }
 
@@ -127,7 +182,7 @@ export async function getProviderStatus(provider = 'ollama', baseUrl) {
   try {
     const res = await fetchWithTimeout(`${url}/v1/models`, {}, 2200);
     if (!res.ok) {
-      return {
+      return save({
         provider,
         available: false,
         baseUrl: url,
@@ -135,12 +190,12 @@ export async function getProviderStatus(provider = 'ollama', baseUrl) {
         visionModel: 'local-model',
         chatModel: 'local-model',
         error: `${provider} HTTP ${res.status}`,
-      };
+      });
     }
     const json = await res.json();
     const list = Array.isArray(json.data) ? json.data : Array.isArray(json.models) ? json.models : [];
     const picked = pickDefaultModels(list);
-    return {
+    return save({
       provider,
       available: true,
       baseUrl: url,
@@ -148,9 +203,9 @@ export async function getProviderStatus(provider = 'ollama', baseUrl) {
       visionModel: picked.models.length > 0 ? picked.visionModel : 'local-model',
       chatModel: picked.models.length > 0 ? picked.chatModel : 'local-model',
       error: null,
-    };
+    });
   } catch (err) {
-    return {
+    return save({
       provider,
       available: false,
       baseUrl: url,
@@ -158,7 +213,7 @@ export async function getProviderStatus(provider = 'ollama', baseUrl) {
       visionModel: 'local-model',
       chatModel: 'local-model',
       error: err?.name === 'AbortError' ? `${provider} timed out` : `${provider} not running on ${url}`,
-    };
+    });
   }
 }
 
@@ -220,7 +275,7 @@ export async function startOllamaServer(baseUrl = DEFAULT_OLLAMA_URL) {
  * the dedicated `spire-coach-sts2` model inside local Ollama.
  */
 export async function createCustomSts2Model({
-  baseModel = 'qwen2.5:1.5b',
+  baseModel = 'qwen2.5:0.5b',
   numThread = 4,
   baseUrl = DEFAULT_OLLAMA_URL,
 } = {}) {
@@ -235,13 +290,20 @@ export async function createCustomSts2Model({
       : statusBefore.models.find((m) => !VISION_MODEL_PATTERN.test(m) && !/^spire-coach-sts2/i.test(m)) ||
         baseModel;
 
-  const { outputPath } = generateModelfile({ baseModel: chosenBase, numThread });
+  const isFast = /:0\.5b/i.test(chosenBase);
+  const targetModelTag = isFast ? CUSTOM_STS2_FAST_MODEL_NAME : CUSTOM_STS2_MODEL_NAME;
+  const { outputPath } = generateModelfile({
+    baseModel: chosenBase,
+    numThread,
+    numCtx: isFast ? 2048 : 3072,
+    numPredict: isFast ? 140 : 180,
+  });
   const bin = resolveOllamaBinary();
 
   await new Promise((resolve, reject) => {
     execFile(
       bin,
-      ['create', CUSTOM_STS2_MODEL_NAME, '-f', outputPath],
+      ['create', targetModelTag, '-f', outputPath],
       { timeout: 60000, windowsHide: true },
       (err, _stdout, stderr) => {
         if (err) {
@@ -253,12 +315,41 @@ export async function createCustomSts2Model({
     );
   });
 
-  return getOllamaStatus(baseUrl);
+  DECISION_CACHE.clear();
+  return getProviderStatus('ollama', baseUrl, { bypassCache: true });
+}
+
+/**
+ * Quietly pre-loads the active custom STS2 model into Ollama RAM (keep_alive: 30m)
+ * so the very first in-game AI Call avoids a 6-10 second cold load from SSD.
+ */
+export async function warmupOllamaModel(baseUrl = DEFAULT_OLLAMA_URL) {
+  try {
+    const status = await getProviderStatus('ollama', baseUrl);
+    if (!status.available || !status.chatModel) return false;
+    await fetchWithTimeout(
+      `${status.baseUrl}/api/generate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: status.chatModel,
+          prompt: '',
+          keep_alive: OLLAMA_KEEP_ALIVE,
+        }),
+      },
+      15000,
+    );
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Calls the custom `spire-coach-sts2` model (or any selected local runtime) with a
  * Spire Codex RAG prompt to produce a grounded structured JSON tactical decision.
+ * Uses an in-memory LRU cache (0ms repeat hit) and keep_alive=30m to eliminate cold reloads.
  */
 export async function askSts2Decision({
   ragPrompt,
@@ -276,7 +367,18 @@ export async function askSts2Decision({
   }
 
   const targetModel = model || status.chatModel;
+  const cacheKey = `${provider}|${targetModel}|${ragPrompt}`;
+  const cached = getCachedDecision(cacheKey);
+  if (cached) {
+    return {
+      ...cached,
+      latencyMs: 1,
+      cached: true,
+    };
+  }
+
   const startedAt = Date.now();
+  const isFast = /:fast|:0\.5b/i.test(targetModel);
 
   if (provider === 'ollama') {
     const res = await fetchWithTimeout(
@@ -287,10 +389,12 @@ export async function askSts2Decision({
         body: JSON.stringify({
           model: targetModel,
           stream: false,
-          format: 'json',
+          format: STS2_DECISION_JSON_SCHEMA,
+          keep_alive: OLLAMA_KEEP_ALIVE,
           options: {
-            temperature: 0.16,
-            num_predict: 240,
+            temperature: 0.15,
+            num_predict: isFast ? 140 : 180,
+            num_ctx: isFast ? 2048 : 3072,
             num_thread: 4,
           },
           messages: [{ role: 'user', content: ragPrompt }],
@@ -304,12 +408,15 @@ export async function askSts2Decision({
       throw new Error(`Ollama returned ${res.status}: ${txt.slice(0, 180)}`);
     }
     const data = await res.json();
-    return {
+    const out = {
       provider,
       model: targetModel,
       latencyMs: Date.now() - startedAt,
       rawContent: (data?.message?.content || '').trim(),
+      cached: false,
     };
+    setCachedDecision(cacheKey, out);
+    return out;
   }
 
   // OpenAI-compatible runtime (llama.cpp server, LM Studio, Jan, vLLM)
@@ -320,8 +427,8 @@ export async function askSts2Decision({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model: targetModel,
-        temperature: 0.16,
-        max_tokens: 240,
+        temperature: 0.15,
+        max_tokens: 180,
         messages: [
           {
             role: 'system',
@@ -340,12 +447,15 @@ export async function askSts2Decision({
     throw new Error(`${provider} returned ${res.status}: ${txt.slice(0, 180)}`);
   }
   const data = await res.json();
-  return {
+  const out = {
     provider,
     model: targetModel,
     latencyMs: Date.now() - startedAt,
     rawContent: (data?.choices?.[0]?.message?.content || '').trim(),
+    cached: false,
   };
+  setCachedDecision(cacheKey, out);
+  return out;
 }
 
 function buildVisionPrompt(runContext = {}) {
@@ -526,7 +636,8 @@ export async function askOllamaCoach({
         body: JSON.stringify({
           model: targetModel,
           stream: false,
-          options: { temperature: 0.25, num_predict: 260 },
+          keep_alive: OLLAMA_KEEP_ALIVE,
+          options: { temperature: 0.2, num_predict: 170, num_thread: 4 },
           messages: [{ role: 'system', content: systemPrompt }, userMsg],
         }),
       },

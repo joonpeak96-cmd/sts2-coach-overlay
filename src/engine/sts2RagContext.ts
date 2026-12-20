@@ -106,13 +106,15 @@ export function buildSts2RagDecisionPrompt(
     );
   }
 
-  // Owned relics (compact effects)
-  const relicBriefs = run.relics.slice(0, 8).map((id) => {
-    const r = codex.getRelic(id);
-    return r ? `${r.name}: ${r.description.replace(/\n/g, ' ').slice(0, 85)}` : formatDisplayName(id);
-  });
-  if (relicBriefs.length > 0) {
-    lines.push(`RELICS: ${relicBriefs.join(' | ')}`);
+  // Owned relics (names only unless campfire/shop/ancient, saving ~120 input tokens on CPU)
+  if (run.relics.length > 0) {
+    const includeDesc = decisionType === 'campfire' || decisionType === 'shop' || decisionType === 'ancient';
+    const relicBriefs = run.relics.slice(0, 6).map((id) => {
+      const r = codex.getRelic(id);
+      if (!r) return formatDisplayName(id);
+      return includeDesc ? `${r.name}(${r.description.replace(/\n/g, ' ').slice(0, 55)})` : r.name;
+    });
+    lines.push(`RELICS: ${relicBriefs.join(', ')}`);
   }
 
   if (run.potions.length > 0) {
@@ -121,7 +123,7 @@ export function buildSts2RagDecisionPrompt(
     );
   }
 
-  // Active Act Boss Dossier
+  // Active Act Boss Dossier (compact)
   const boss = findActiveBossMonster(run, codex);
   if (boss) {
     const bossHp =
@@ -131,91 +133,78 @@ export function buildSts2RagDecisionPrompt(
     const innate = boss.innate_powers
       .map((p) => `${formatDisplayName(p.power_id)}${p.amount ? ` ${p.amount}` : ''}`)
       .join(', ');
-    const pattern = boss.attack_pattern?.description || 'Variable pattern';
-    const encStat = run.bossEncounterId ? codex.getEncounterStat(run.bossEncounterId) : undefined;
-    const fatalPct =
-      encStat && encStat.total > 0 ? `${((encStat.fatal / encStat.total) * 100).toFixed(1)}% fatal` : '';
+    const pattern = boss.attack_pattern?.description || 'Variable';
     lines.push(
-      `ACT BOSS: ${boss.name} (${bossHp ?? '?'} HP${innate ? `, Innate: ${innate}` : ''}${fatalPct ? `, ${fatalPct}` : ''}) | Pattern: ${pattern}`,
+      `BOSS: ${boss.name} (${bossHp ?? '?'}HP${innate ? `, ${innate}` : ''}) | ${pattern}`,
     );
-    if (decisionType === 'boss' || decisionType === 'draft' || decisionType === 'campfire') {
+    if (decisionType === 'boss') {
       const tips = buildMonsterCounterTips(boss, run, analysis);
-      lines.push(`BOSS COUNTER-TIPS: ${tips.slice(0, 2).join(' ')}`);
+      lines.push(`BOSS TIPS: ${tips.slice(0, 2).join(' ')}`);
     }
   }
 
   // Decision-specific Codex grounding
   if (decisionType === 'draft') {
     if (draft.evaluations.length > 0) {
-      lines.push('OFFERED CARD REWARDS (SPIRE CODEX VERIFIED):');
+      lines.push('OFFERED:');
       for (const ev of draft.evaluations) {
-        const desc = ev.card?.description?.replace(/\n/g, ' ') || '';
+        const desc = (ev.card?.description?.replace(/\n/g, ' ') || '').slice(0, 75);
         const costStr = ev.card?.is_x_cost ? 'X' : `${ev.card?.cost ?? 0}`;
         lines.push(
-          `- ${ev.name} [${ev.card?.type ?? 'Card'}, ${costStr}E, Codex=${ev.codexScore}/100${ev.codexWinRate !== null ? `, WR=${ev.codexWinRate.toFixed(1)}%` : ''}, Composite=${ev.compositeScore}]: ${desc}`,
+          `- ${ev.name}(${costStr}E,Codex=${ev.codexScore}${ev.codexWinRate !== null ? `,WR=${ev.codexWinRate.toFixed(0)}%` : ''},Fit=${ev.compositeScore}): ${desc}`,
         );
       }
-      lines.push(`CODEX ENGINE BASELINE: ${draft.verdict} — ${draft.headline}`);
+      lines.push(`BASELINE: ${draft.verdict} (${draft.headline})`);
     } else {
-      lines.push('NO REWARD CARDS SELECTED — advise which card archetypes/effects to draft next.');
+      lines.push('NO REWARD CARDS — advise what card role to draft next.');
     }
   } else if (decisionType === 'campfire') {
     lines.push(
-      `CAMPFIRE MATH: Rest heals +${campfire.healAmount} HP (to ${campfire.postRestHp}/${run.maxHp}). Deterministic verdict: ${campfire.verdict} (${campfire.headline}).`,
-    );
-    lines.push(
-      `TOP SMITH CANDIDATES: ${analysis.upgradePriorities
+      `CAMPFIRE: Rest=+${campfire.healAmount}HP(->${campfire.postRestHp}/${run.maxHp}). Base=${campfire.verdict}(${campfire.headline}). Top Smith: ${analysis.upgradePriorities
         .slice(0, 3)
-        .map((u) => `${u.name} (${u.deltaSummary}, score ${u.score})`)
-        .join(' | ')}`,
+        .map((u) => `${u.name}(${u.deltaSummary})`)
+        .join(', ')}`,
     );
   } else if (decisionType === 'shop') {
     const shop = evaluateShopStrategy(run, codex, analysis);
     lines.push(
-      `SHOP BUDGET: ${shop.gold}g${shop.discountNote ? ` (${shop.discountNote})` : ''}. Priorities: ${shop.items
-        .map((i) => `${i.category} [${i.priority}, ${i.estimatedGold}]: ${i.action}`)
+      `SHOP(${shop.gold}g${shop.discountNote ? ',discount' : ''}): ${shop.items
+        .slice(0, 3)
+        .map((i) => `${i.category}[${i.priority} ${i.estimatedGold}]:${i.action}`)
         .join(' | ')}`,
     );
-    if (analysis.removalPriorities.length > 0) {
-      lines.push(
-        `REMOVAL TARGETS: ${analysis.removalPriorities
-          .slice(0, 3)
-          .map((r) => `${r.name} (${r.score})`)
-          .join(', ')}`,
-      );
-    }
   } else if (decisionType === 'ancient') {
     const targetAncient = options.ancientId || run.ancientId || 'NEOW';
     const anc = evaluateAncientBlessings(targetAncient, run, codex, analysis);
     if (anc) {
-      lines.push(`ANCIENT: ${anc.ancient.name} (${anc.ancient.selection})`);
       lines.push(
-        `TOP POOL OPTIONS: ${anc.rankedOptions
-          .slice(0, 5)
-          .map((o) => `${o.name} (EV ${o.contextualScore}, ${o.verdictTag}): ${o.description.replace(/\n/g, ' ').slice(0, 75)}`)
+        `ANCIENT ${anc.ancient.name}: ${anc.rankedOptions
+          .slice(0, 4)
+          .map((o) => `${o.name}(EV=${o.contextualScore}):${o.description.replace(/\n/g, ' ').slice(0, 50)}`)
           .join(' | ')}`,
       );
     }
   } else if (decisionType === 'combat') {
     if (options.bestTurnLine) {
-      lines.push(`BEAM-SEARCH SOLVER #1 LINE: ${options.bestTurnLine.summary}`);
+      lines.push(`SOLVER #1: ${options.bestTurnLine.summary}`);
     }
     if (run.liveCombat?.active) {
       lines.push(
-        `LIVE COMBAT: Turn ${run.liveCombat.roundNumber}, Energy ${run.liveCombat.energy}/${run.liveCombat.maxEnergy}, Player Block ${run.liveCombat.playerBlock}, Hand: ${run.liveCombat.hand
+        `COMBAT T${run.liveCombat.roundNumber} ${run.liveCombat.energy}E Blk=${run.liveCombat.playerBlock} Hand: ${run.liveCombat.hand
           .map((c) => codex.getCard(c.id)?.name ?? formatDisplayName(c.id))
           .join(', ')}`,
       );
     }
   }
 
-  // Deck summary (compact grouped counts)
+  // Compact deck summary (skip basics bloat text unless deck is small)
   const counts = new Map<string, number>();
   for (const c of run.deck) {
     const label = `${codex.getCard(c.id)?.name ?? formatDisplayName(c.id)}${c.upgraded ? '+' : ''}`;
     counts.set(label, (counts.get(label) ?? 0) + 1);
   }
   const deckList = Array.from(counts.entries())
+    .slice(0, 14)
     .map(([name, qty]) => (qty > 1 ? `${qty}x ${name}` : name))
     .join(', ');
   lines.push(`DECK: ${deckList}`);
@@ -223,29 +212,28 @@ export function buildSts2RagDecisionPrompt(
   if (options.question) {
     const mentioned = extractMentionedCodexFacts(options.question, codex);
     if (mentioned.length > 0) {
-      lines.push(`REFERENCED CODEX FACTS:\n${mentioned.join('\n')}`);
+      lines.push(`CODEX:\n${mentioned.join('\n')}`);
     }
   }
 
   const taskInstruction =
     decisionType === 'draft'
-      ? 'Decide whether to PICK one offered card or SKIP to protect draw consistency.'
+      ? 'PICK one offered card or SKIP.'
       : decisionType === 'campfire'
-        ? 'Decide whether to SMITH (name the exact card), REST, or take a Campfire relic action.'
+        ? 'SMITH (exact card), REST, or relic action.'
         : decisionType === 'boss'
-          ? 'Give a concrete game plan to beat the current Act Boss and what to prioritize over the next few floors.'
+          ? 'Concrete Boss plan & next 2 priorities.'
           : decisionType === 'shop'
-            ? 'Give the highest-EV way to spend or save your current gold at the Merchant.'
+            ? 'Best way to spend/save gold now.'
             : decisionType === 'ancient'
-              ? 'Recommend the best Ancient blessing to hunt and which downside/curse traps to avoid.'
+              ? 'Best Ancient blessing & trap to avoid.'
               : decisionType === 'combat'
-                ? 'Give the sharpest tactical combat priority for this turn and the next reshuffle.'
-                : options.question || 'Give the highest-EV strategic call for this run right now.';
+                ? 'Sharpest tactical priority this turn.'
+                : options.question || 'Highest-EV strategic call now.';
 
-  lines.push('');
   lines.push(`TASK: ${taskInstruction}`);
   lines.push(
-    'Return ONLY valid JSON: {"verdict":"SHORT 2-5 WORD CALL","confidence":"HIGH|MEDIUM|LOW","primary_call":"One decisive sentence (<=22 words)","reasons":["2 or 3 crisp data-backed reasons citing exact cards/pillars/boss"],"watch_out":"One concrete risk to play around (<=18 words)"}',
+    'Return ONLY valid JSON with fields verdict, confidence (HIGH, MEDIUM, or LOW), primary_call, reasons (array of 2 concise facts citing exact card/boss names above), and watch_out.',
   );
 
   return lines.join('\n');
@@ -296,16 +284,23 @@ export function parseSts2DecisionResponse(rawContent: string): Sts2StructuredDec
           .slice(0, 4)
       : fallback.reasons;
 
+    const primaryCall =
+      typeof parsed.primary_call === 'string' && parsed.primary_call.trim()
+        ? parsed.primary_call.trim()
+        : fallback.primaryCall;
+
+    let verdict =
+      typeof parsed.verdict === 'string' && parsed.verdict.trim()
+        ? parsed.verdict.trim().toUpperCase()
+        : 'TACTICAL CALL';
+    if (/^(?:HIGH|MEDIUM|LOW|2-4 WORD CALL)$/.test(verdict)) {
+      verdict = primaryCall.split(/[.,;:]/)[0].trim().slice(0, 28).toUpperCase() || 'TACTICAL CALL';
+    }
+
     return {
-      verdict:
-        typeof parsed.verdict === 'string' && parsed.verdict.trim()
-          ? parsed.verdict.trim().toUpperCase()
-          : 'TACTICAL CALL',
+      verdict,
       confidence,
-      primaryCall:
-        typeof parsed.primary_call === 'string' && parsed.primary_call.trim()
-          ? parsed.primary_call.trim()
-          : fallback.primaryCall,
+      primaryCall,
       reasons,
       watchOut: typeof parsed.watch_out === 'string' ? parsed.watch_out.trim() : '',
     };

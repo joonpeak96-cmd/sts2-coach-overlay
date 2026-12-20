@@ -84,7 +84,9 @@ const TABS: Array<{ key: TabKey; label: string; icon: React.ReactNode }> = [
 const INITIAL_CODEX = codexSnapshotRaw as unknown as CodexSnapshot;
 
 function cloneRun(run: RunState): RunState {
-  return JSON.parse(JSON.stringify(run)) as RunState;
+  return typeof structuredClone === 'function'
+    ? structuredClone(run)
+    : (JSON.parse(JSON.stringify(run)) as RunState);
 }
 
 export const App: React.FC = () => {
@@ -128,12 +130,12 @@ export const App: React.FC = () => {
     baseUrl: 'http://127.0.0.1:11434',
     models: [],
     visionModel: 'qwen2.5vl:3b',
-    chatModel: 'spire-coach-sts2:latest',
+    chatModel: 'spire-coach-sts2:fast',
     customModelReady: false,
     error: null,
   });
   const [visionModel, setVisionModel] = useState<string>('qwen2.5vl:3b');
-  const [chatModel, setChatModel] = useState<string>('spire-coach-sts2:latest');
+  const [chatModel, setChatModel] = useState<string>('spire-coach-sts2:fast');
   const [isStartingOllama, setIsStartingOllama] = useState<boolean>(false);
   const [isBuildingCustomModel, setIsBuildingCustomModel] = useState<boolean>(false);
   const [isDeciding, setIsDeciding] = useState<boolean>(false);

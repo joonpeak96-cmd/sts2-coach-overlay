@@ -13,16 +13,23 @@ import { createCodexIndex } from '../src/utils/codexLookup';
 const codex = createCodexIndex(codexSnapshotRaw as unknown as CodexSnapshot);
 
 describe('Custom STS2 Ollama Model & Spire Codex RAG Engine', () => {
-  it('auto-selects spire-coach-sts2 as default chat model when installed', () => {
-    const picked = pickDefaultModels([
+  it('auto-selects spire-coach-sts2:fast first, then spire-coach-sts2:latest when installed', () => {
+    const pickedFast = pickDefaultModels([
       { name: 'qwen2.5:0.5b' },
       { name: 'qwen2.5:1.5b' },
+      { name: 'spire-coach-sts2:fast' },
       { name: 'spire-coach-sts2:latest' },
       { name: 'qwen2.5vl:3b' },
     ]);
-    expect(picked.customModelReady).toBe(true);
-    expect(picked.chatModel).toBe('spire-coach-sts2:latest');
-    expect(picked.visionModel).toBe('qwen2.5vl:3b');
+    expect(pickedFast.customModelReady).toBe(true);
+    expect(pickedFast.chatModel).toBe('spire-coach-sts2:fast');
+    expect(pickedFast.visionModel).toBe('qwen2.5vl:3b');
+
+    const pickedStd = pickDefaultModels([
+      { name: 'qwen2.5:1.5b' },
+      { name: 'spire-coach-sts2:latest' },
+    ]);
+    expect(pickedStd.chatModel).toBe('spire-coach-sts2:latest');
   });
 
   it('builds Codex-grounded RAG prompts with Boss patterns, offered card win rates, and deck pillars', () => {

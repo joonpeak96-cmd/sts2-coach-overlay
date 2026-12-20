@@ -32,6 +32,7 @@ export function getProviderStatus(provider?: string, baseUrl?: string): Promise<
 export function getOllamaStatus(baseUrl?: string): Promise<OllamaStatusResult>;
 export function detectAllLocalRuntimes(customUrls?: Record<string, string>): Promise<LocalRuntimeDiscovery>;
 export function startOllamaServer(baseUrl?: string): Promise<OllamaStatusResult>;
+export function warmupOllamaModel(baseUrl?: string): Promise<boolean>;
 export function createCustomSts2Model(options?: {
   baseModel?: string;
   numThread?: number;

@@ -110,7 +110,7 @@ export const OllamaCoachTab: React.FC<OllamaCoachTabProps> = ({
   onOpenDraftTab,
 }) => {
   const [question, setQuestion] = useState('');
-  const [customBaseModel, setCustomBaseModel] = useState('qwen2.5:1.5b');
+  const [customBaseModel, setCustomBaseModel] = useState('qwen2.5:0.5b');
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const isElectron = Boolean(window.spireCoach?.isElectron);
   const hasCustomSts2Model = Boolean(
@@ -512,8 +512,8 @@ export const OllamaCoachTab: React.FC<OllamaCoachTabProps> = ({
               onChange={(e) => setCustomBaseModel(e.target.value)}
               title="Base Ollama model for building spire-coach-sts2"
             >
-              <option value="qwen2.5:1.5b">Base: qwen2.5:1.5b (Smartest Balanced)</option>
-              <option value="qwen2.5:0.5b">Base: qwen2.5:0.5b (Ultra-Fast Turbo)</option>
+              <option value="qwen2.5:0.5b">Turbo: qwen2.5:0.5b (3–4× Faster CPU)</option>
+              <option value="qwen2.5:1.5b">Balanced: qwen2.5:1.5b (Deeper Reasoning)</option>
             </select>
             <button
               type="button"

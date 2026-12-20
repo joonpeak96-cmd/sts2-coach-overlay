@@ -26,6 +26,7 @@ import {
   detectAllLocalRuntimes,
   getProviderStatus,
   startOllamaServer,
+  warmupOllamaModel,
 } from '../server/ollamaClient.mjs';
 import { SaveWatcher } from '../server/saveWatcher.mjs';
 import { startBridgeServer } from '../server/bridge.mjs';
@@ -382,13 +383,17 @@ app.whenReady().then(() => {
   createOverlayWindow();
   registerShortcuts();
 
-  // Warm up persistent Windows OCR worker quietly after UI renders so first scan runs in ~120ms
+  // Warm up persistent Windows OCR worker + active custom STS2 Ollama model quietly after UI renders
   if (isNativeOcrSupported()) {
     const warmupTimer = setTimeout(() => {
       warmupNativeOcr().catch(() => {});
-    }, 1500);
+    }, 1200);
     if (warmupTimer.unref) warmupTimer.unref();
   }
+  const ollamaWarmupTimer = setTimeout(() => {
+    warmupOllamaModel().catch(() => {});
+  }, 2600);
+  if (ollamaWarmupTimer.unref) ollamaWarmupTimer.unref();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
