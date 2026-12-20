@@ -4,12 +4,17 @@
 //  - LM Studio             (http://127.0.0.1:1234/v1 — OpenAI-compatible)
 //  - llama.cpp llama-server(http://127.0.0.1:8080/v1 — fastest native CPU/GPU GGUF)
 //  - Any Custom OpenAI-Compatible Local Server
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { generateModelfile } from '../scripts/build-ollama-modelfile.mjs';
 import { isNativeOcrSupported } from './ocrEngine.mjs';
 
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+export const CUSTOM_STS2_MODEL_NAME = 'spire-coach-sts2';
 export const DEFAULT_OLLAMA_URL = process.env.OLLAMA_HOST || 'http://127.0.0.1:11434';
 
 export const PROVIDER_DEFAULTS = {
@@ -27,6 +32,8 @@ export function pickDefaultModels(models = []) {
     .map((m) => (typeof m === 'string' ? m : m?.name || m?.id))
     .filter(Boolean);
 
+  const customSts2Model = names.find((n) => /^spire-coach-sts2(?::|$)/i.test(n)) || null;
+
   const visionModel =
     names.find((n) => /qwen.*vl/i.test(n)) ||
     names.find((n) => VISION_MODEL_PATTERN.test(n)) ||
@@ -34,11 +41,19 @@ export function pickDefaultModels(models = []) {
     'qwen2.5vl:3b';
 
   const chatModel =
+    customSts2Model ||
+    names.find((n) => !VISION_MODEL_PATTERN.test(n) && /1\.5b|3b|7b|8b/i.test(n)) ||
     names.find((n) => !VISION_MODEL_PATTERN.test(n) && /qwen|llama|mistral|gemma|phi|smol/i.test(n)) ||
     names.find((n) => !VISION_MODEL_PATTERN.test(n)) ||
     visionModel;
 
-  return { visionModel, chatModel, models: names };
+  return {
+    visionModel,
+    chatModel,
+    customModelReady: Boolean(customSts2Model),
+    customModelName: customSts2Model || CUSTOM_STS2_MODEL_NAME,
+    models: names,
+  };
 }
 
 export function resolveOllamaBinary() {
@@ -91,6 +106,8 @@ export async function getProviderStatus(provider = 'ollama', baseUrl) {
         models: picked.models,
         visionModel: picked.visionModel,
         chatModel: picked.chatModel,
+        customModelReady: picked.customModelReady,
+        customModelName: picked.customModelName,
         error: null,
       };
     } catch (err) {
@@ -196,6 +213,139 @@ export async function startOllamaServer(baseUrl = DEFAULT_OLLAMA_URL) {
   }
 
   return getOllamaStatus(baseUrl);
+}
+
+/**
+ * Generates ollama/Modelfile.spire-coach from live Spire Codex data and builds
+ * the dedicated `spire-coach-sts2` model inside local Ollama.
+ */
+export async function createCustomSts2Model({
+  baseModel = 'qwen2.5:1.5b',
+  numThread = 4,
+  baseUrl = DEFAULT_OLLAMA_URL,
+} = {}) {
+  const statusBefore = await startOllamaServer(baseUrl);
+  if (!statusBefore.available) {
+    throw new Error(statusBefore.error || 'Ollama server could not be started');
+  }
+
+  const chosenBase =
+    statusBefore.models.includes(baseModel)
+      ? baseModel
+      : statusBefore.models.find((m) => !VISION_MODEL_PATTERN.test(m) && !/^spire-coach-sts2/i.test(m)) ||
+        baseModel;
+
+  const { outputPath } = generateModelfile({ baseModel: chosenBase, numThread });
+  const bin = resolveOllamaBinary();
+
+  await new Promise((resolve, reject) => {
+    execFile(
+      bin,
+      ['create', CUSTOM_STS2_MODEL_NAME, '-f', outputPath],
+      { timeout: 60000, windowsHide: true },
+      (err, _stdout, stderr) => {
+        if (err) {
+          reject(new Error(stderr?.trim() || err.message || 'ollama create failed'));
+          return;
+        }
+        resolve(true);
+      },
+    );
+  });
+
+  return getOllamaStatus(baseUrl);
+}
+
+/**
+ * Calls the custom `spire-coach-sts2` model (or any selected local runtime) with a
+ * Spire Codex RAG prompt to produce a grounded structured JSON tactical decision.
+ */
+export async function askSts2Decision({
+  ragPrompt,
+  provider = 'ollama',
+  model,
+  baseUrl,
+}) {
+  if (!ragPrompt || !ragPrompt.trim()) {
+    throw new Error('RAG decision prompt is required');
+  }
+
+  const status = await getProviderStatus(provider, baseUrl);
+  if (!status.available) {
+    throw new Error(status.error || `${provider} is not running on ${status.baseUrl}`);
+  }
+
+  const targetModel = model || status.chatModel;
+  const startedAt = Date.now();
+
+  if (provider === 'ollama') {
+    const res = await fetchWithTimeout(
+      `${status.baseUrl}/api/chat`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: targetModel,
+          stream: false,
+          format: 'json',
+          options: {
+            temperature: 0.16,
+            num_predict: 240,
+            num_thread: 4,
+          },
+          messages: [{ role: 'user', content: ragPrompt }],
+        }),
+      },
+      45000,
+    );
+
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      throw new Error(`Ollama returned ${res.status}: ${txt.slice(0, 180)}`);
+    }
+    const data = await res.json();
+    return {
+      provider,
+      model: targetModel,
+      latencyMs: Date.now() - startedAt,
+      rawContent: (data?.message?.content || '').trim(),
+    };
+  }
+
+  // OpenAI-compatible runtime (llama.cpp server, LM Studio, Jan, vLLM)
+  const res = await fetchWithTimeout(
+    `${status.baseUrl}/v1/chat/completions`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: targetModel,
+        temperature: 0.16,
+        max_tokens: 240,
+        messages: [
+          {
+            role: 'system',
+            content:
+              'You are Spire Coach STS2, a concise high-Ascension Slay the Spire 2 decision engine. Reply ONLY with valid JSON grounded strictly in the Spire Codex facts provided.',
+          },
+          { role: 'user', content: ragPrompt },
+        ],
+      }),
+    },
+    45000,
+  );
+
+  if (!res.ok) {
+    const txt = await res.text().catch(() => '');
+    throw new Error(`${provider} returned ${res.status}: ${txt.slice(0, 180)}`);
+  }
+  const data = await res.json();
+  return {
+    provider,
+    model: targetModel,
+    latencyMs: Date.now() - startedAt,
+    rawContent: (data?.choices?.[0]?.message?.content || '').trim(),
+  };
 }
 
 function buildVisionPrompt(runContext = {}) {

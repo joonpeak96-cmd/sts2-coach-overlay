@@ -21,6 +21,8 @@ import {
 import {
   analyzeScreenWithOllama,
   askOllamaCoach,
+  askSts2Decision,
+  createCustomSts2Model,
   detectAllLocalRuntimes,
   getProviderStatus,
   startOllamaServer,
@@ -347,6 +349,14 @@ function registerIpc() {
 
   ipcMain.handle('ollama:ask', async (_event, payload = {}) => {
     return askOllamaCoach(payload);
+  });
+
+  ipcMain.handle('ollama:create-sts2-model', async (_event, payload = {}) => {
+    return createCustomSts2Model(payload);
+  });
+
+  ipcMain.handle('ollama:decision', async (_event, payload = {}) => {
+    return askSts2Decision(payload);
   });
 }
 

@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Bot,
   Camera,
   Cpu,
+  Hammer,
   ImagePlus,
   Play,
   RefreshCw,
@@ -19,6 +21,8 @@ import type {
   OllamaStatus,
   RunState,
   ScreenScanMode,
+  Sts2DecisionReport,
+  Sts2DecisionType,
 } from '../types/run';
 import type { CodexIndex } from '../utils/codexLookup';
 import { formatDisplayName } from '../utils/formatText';
@@ -42,6 +46,11 @@ interface OllamaCoachTabProps {
   onRefreshStatus: () => void;
   onStartOllama: () => void;
   isStartingOllama: boolean;
+  onBuildCustomModel: (baseModel: string) => void;
+  isBuildingCustomModel: boolean;
+  isDeciding: boolean;
+  lastDecision: Sts2DecisionReport | null;
+  onRequestDecision: (type: Sts2DecisionType) => void;
   isScanning: boolean;
   lastScan: OllamaScanReport | null;
   scanError: string | null;
@@ -85,6 +94,11 @@ export const OllamaCoachTab: React.FC<OllamaCoachTabProps> = ({
   onRefreshStatus,
   onStartOllama,
   isStartingOllama,
+  onBuildCustomModel,
+  isBuildingCustomModel,
+  isDeciding,
+  lastDecision,
+  onRequestDecision,
   isScanning,
   lastScan,
   scanError,
@@ -96,8 +110,13 @@ export const OllamaCoachTab: React.FC<OllamaCoachTabProps> = ({
   onOpenDraftTab,
 }) => {
   const [question, setQuestion] = useState('');
+  const [customBaseModel, setCustomBaseModel] = useState('qwen2.5:1.5b');
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const isElectron = Boolean(window.spireCoach?.isElectron);
+  const hasCustomSts2Model = Boolean(
+    ollamaStatus.customModelReady ||
+      ollamaStatus.models.some((m) => /^spire-coach-sts2(?::|$)/i.test(m)),
+  );
 
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
@@ -460,6 +479,116 @@ export const OllamaCoachTab: React.FC<OllamaCoachTabProps> = ({
                 : 'Point the URL above to any OpenAI-compatible local server (/v1/chat/completions).'}
           </div>
         )}
+
+        {/* Custom Slay the Spire 2 Ollama Model + 1-Click Codex-RAG Decision Engine */}
+        <div
+          className="panel"
+          style={{
+            background: 'var(--bg-inset)',
+            marginBottom: 12,
+            borderColor: hasCustomSts2Model ? 'rgba(99, 164, 116, 0.45)' : 'var(--brass-border-strong)',
+          }}
+        >
+          <div className="compact-row" style={{ marginBottom: 6 }}>
+            <div>
+              <strong style={{ color: 'var(--brass-bright)', fontSize: 12.5 }}>
+                <Sparkles size={12} style={{ verticalAlign: -2, marginRight: 4 }} />
+                Custom STS2 Ollama Model (<code>spire-coach-sts2</code>)
+              </strong>
+              <div className="muted" style={{ fontSize: 11 }}>
+                Baked with STS2 acts, characters &amp; 4-thread CPU tuning + live Spire Codex RAG
+              </div>
+            </div>
+            <span className={`badge ${hasCustomSts2Model ? 'badge-sage' : 'badge-ochre'}`}>
+              {hasCustomSts2Model ? 'Installed & Active' : 'Not Built Yet'}
+            </span>
+          </div>
+
+          <div className="chip-row" style={{ marginBottom: 8 }}>
+            <select
+              className="select"
+              style={{ fontSize: 11.5, padding: '4px 7px' }}
+              value={customBaseModel}
+              onChange={(e) => setCustomBaseModel(e.target.value)}
+              title="Base Ollama model for building spire-coach-sts2"
+            >
+              <option value="qwen2.5:1.5b">Base: qwen2.5:1.5b (Smartest Balanced)</option>
+              <option value="qwen2.5:0.5b">Base: qwen2.5:0.5b (Ultra-Fast Turbo)</option>
+            </select>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              disabled={isBuildingCustomModel}
+              onClick={() => onBuildCustomModel(customBaseModel)}
+            >
+              <Hammer size={12} />
+              {isBuildingCustomModel
+                ? 'Building Model...'
+                : hasCustomSts2Model
+                  ? 'Rebuild from Codex'
+                  : 'Build spire-coach-sts2'}
+            </button>
+          </div>
+
+          <div className="muted" style={{ fontSize: 10.5, textTransform: 'uppercase', marginBottom: 5 }}>
+            1-Click Codex-Grounded Decision Calls
+          </div>
+          <div className="chip-row">
+            {(
+              [
+                ['draft', 'Draft Pick/Skip'],
+                ['campfire', 'Campfire Rest/Smith'],
+                ['boss', 'Act Boss Plan'],
+                ['shop', 'Shop Gold Plan'],
+                ['ancient', 'Ancient Blessing'],
+                ['combat', 'Combat Turn'],
+              ] as Array<[Sts2DecisionType, string]>
+            ).map(([dtype, label]) => (
+              <button
+                key={dtype}
+                type="button"
+                className="btn btn-sm"
+                disabled={isDeciding}
+                onClick={() => onRequestDecision(dtype)}
+              >
+                {isDeciding ? '...' : label}
+              </button>
+            ))}
+          </div>
+
+          {lastDecision && (
+            <div
+              className="pattern-box"
+              style={{ marginTop: 10, background: 'rgba(212, 163, 83, 0.08)' }}
+            >
+              <div className="compact-row" style={{ marginBottom: 4 }}>
+                <div className="chip-row">
+                  <span className="badge badge-sage">{lastDecision.decision.verdict}</span>
+                  <span className="badge badge-brass">{lastDecision.decision.confidence}</span>
+                </div>
+                <span className="mono muted" style={{ fontSize: 10.5 }}>
+                  {lastDecision.model} · {(lastDecision.latencyMs / 1000).toFixed(1)}s
+                </span>
+              </div>
+              <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ivory)', marginBottom: 4 }}>
+                {lastDecision.decision.primaryCall}
+              </div>
+              {lastDecision.decision.reasons.length > 0 && (
+                <ul className="reason-list" style={{ marginBottom: 4 }}>
+                  {lastDecision.decision.reasons.map((r, i) => (
+                    <li key={i}>{r}</li>
+                  ))}
+                </ul>
+              )}
+              {lastDecision.decision.watchOut && (
+                <div style={{ fontSize: 11.5, color: 'var(--ochre)', display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <AlertTriangle size={12} />
+                  <strong>Watch out:</strong> {lastDecision.decision.watchOut}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
 
         {/* Quick Questions */}
         <div className="chip-row" style={{ marginBottom: 10 }}>

@@ -112,6 +112,23 @@ export interface WatcherBridgePayload {
 export type OverlayMode = 'mini' | 'compact' | 'expanded';
 export type LocalAiProvider = 'ollama' | 'llama-cpp' | 'lm-studio' | 'openai-compat';
 export type ScreenScanMode = 'fast-ocr' | 'vlm';
+export type Sts2DecisionType = 'draft' | 'campfire' | 'boss' | 'shop' | 'ancient' | 'combat' | 'custom';
+
+export interface Sts2StructuredDecision {
+  verdict: string;
+  confidence: 'HIGH' | 'MEDIUM' | 'LOW';
+  primaryCall: string;
+  reasons: string[];
+  watchOut: string;
+}
+
+export interface Sts2DecisionReport {
+  decisionType: Sts2DecisionType;
+  model: string;
+  latencyMs: number;
+  timestamp: string;
+  decision: Sts2StructuredDecision;
+}
 
 export interface OllamaStatus {
   provider?: LocalAiProvider;
@@ -120,6 +137,8 @@ export interface OllamaStatus {
   models: string[];
   visionModel: string;
   chatModel: string;
+  customModelReady?: boolean;
+  customModelName?: string;
   error: string | null;
 }
 
@@ -229,6 +248,22 @@ export interface ElectronSpireCoachAPI {
     model: string;
     latencyMs: number;
     answer: string;
+  }>;
+  createCustomSts2Model?: (payload?: {
+    baseModel?: string;
+    numThread?: number;
+    baseUrl?: string;
+  }) => Promise<OllamaStatus>;
+  askSts2Decision?: (payload: {
+    ragPrompt: string;
+    provider?: LocalAiProvider;
+    model?: string;
+    baseUrl?: string;
+  }) => Promise<{
+    provider?: LocalAiProvider;
+    model: string;
+    latencyMs: number;
+    rawContent: string;
   }>;
   onOverlayState: (cb: (state: OverlayWindowState) => void) => () => void;
   onSaveUpdate: (cb: (state: WatcherBridgePayload) => void) => () => void;

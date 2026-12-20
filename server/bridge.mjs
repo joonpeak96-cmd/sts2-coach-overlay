@@ -10,6 +10,8 @@ import { isNativeOcrSupported, runNativeOcrOnBase64 } from './ocrEngine.mjs';
 import {
   analyzeScreenWithOllama,
   askOllamaCoach,
+  askSts2Decision,
+  createCustomSts2Model,
   detectAllLocalRuntimes,
   getProviderStatus,
   startOllamaServer,
@@ -196,6 +198,34 @@ export function startBridgeServer(options = {}) {
         .catch((err) => {
           res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(JSON.stringify({ error: err?.message || 'Ollama coach request failed' }));
+        });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/ollama/create-sts2-model') {
+      readJsonBody(req)
+        .then((body) => createCustomSts2Model(body))
+        .then((status) => {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify(status));
+        })
+        .catch((err) => {
+          res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: err?.message || 'Failed to build spire-coach-sts2 model' }));
+        });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/ollama/decision') {
+      readJsonBody(req)
+        .then((body) => askSts2Decision(body))
+        .then((result) => {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify(result));
+        })
+        .catch((err) => {
+          res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: err?.message || 'STS2 decision request failed' }));
         });
       return;
     }

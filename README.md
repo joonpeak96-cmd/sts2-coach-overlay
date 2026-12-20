@@ -20,6 +20,9 @@
   - Live opacity slider and close (`×`) button
 - **Deterministic Beam-Search Combat Turn Solver** (`src/engine/combatSolver.ts`):
   - Inspired by top STS2/STS solvers (`CombatSolver`, `spire-mentor`), runs a <5ms CPU beam search over your hand, energy, and enemies to find exact Lethal lines, 0-HP-loss lines, and optimal buff/Vulnerable play ordering.
+- **Custom Slay the Spire 2 Ollama Model (`spire-coach-sts2`) + Spire Codex RAG**:
+  - Run `npm run build:ollama` (or click **Build spire-coach-sts2** in the **AI & Screen Engine** tab) to compile [ollama/Modelfile.spire-coach](ollama/Modelfile.spire-coach) from live Spire Codex data (`qwen2.5:1.5b` or `qwen2.5:0.5b`, tuned with `num_thread 4` to keep STS2 smooth on laptops).
+  - Before every decision call, [src/engine/sts2RagContext.ts](src/engine/sts2RagContext.ts) injects verified Spire Codex card text, win-rates, 6 deck pillars, Active Act Boss state machines, and Beam-Search lines so `spire-coach-sts2` delivers grounded `verdict` / `reasons` / `watch_out` calls with zero hallucinated stats.
 - **Multi-Runtime Local AI Support** (`server/ollamaClient.mjs`, `server/ocrEngine.mjs`):
   - Works with **Windows Native OCR** (default for screen reading), **`llama.cpp` `llama-server`** (`:8080`, fastest CPU/GPU GGUF inference), **LM Studio** (`:1234`), **Ollama** (`:11434`, auto-startable), or any custom OpenAI-compatible local endpoint.
 - **Zero-Mod Read-Only Save Watcher** (`server/saveWatcher.mjs`):

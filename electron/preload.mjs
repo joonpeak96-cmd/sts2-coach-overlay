@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld('spireCoach', {
   scanImageWithOcr: (imageBase64) => ipcRenderer.invoke('ocr:scan-image', imageBase64),
   scanScreenWithOllama: (payload) => ipcRenderer.invoke('ollama:scan-screen', payload),
   askOllamaCoach: (payload) => ipcRenderer.invoke('ollama:ask', payload),
+  createCustomSts2Model: (payload) => ipcRenderer.invoke('ollama:create-sts2-model', payload),
+  askSts2Decision: (payload) => ipcRenderer.invoke('ollama:decision', payload),
   onOverlayState: (callback) => {
     const listener = (_event, state) => callback(state);
     ipcRenderer.on('overlay:state', listener);

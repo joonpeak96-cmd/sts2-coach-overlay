@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   AlertTriangle,
+  Bot,
   Camera,
   Cpu,
   Flame,
@@ -26,6 +27,8 @@ import type {
   OverlayMode,
   RunState,
   ScreenScanMode,
+  Sts2DecisionReport,
+  Sts2DecisionType,
 } from '../types/run';
 import { formatDisplayName } from '../utils/formatText';
 
@@ -44,6 +47,9 @@ interface CompactHudProps {
   isScanning: boolean;
   lastScan: OllamaScanReport | null;
   scanError: string | null;
+  isDeciding: boolean;
+  lastDecision: Sts2DecisionReport | null;
+  onRequestDecision: (type: Sts2DecisionType) => void;
   onScanScreen: () => void;
   onSetMode: (mode: OverlayMode) => void;
   onToggleDock: () => void;
@@ -66,6 +72,9 @@ export const CompactHud: React.FC<CompactHudProps> = ({
   isScanning,
   lastScan,
   scanError,
+  isDeciding,
+  lastDecision,
+  onRequestDecision,
   onScanScreen,
   onSetMode,
   onToggleDock,
@@ -336,6 +345,29 @@ export const CompactHud: React.FC<CompactHudProps> = ({
         </div>
       )}
 
+      {/* Custom spire-coach-sts2 AI Call */}
+      {lastDecision && (
+        <div className="panel" style={{ padding: '7px 10px', borderColor: 'var(--brass-border-strong)' }}>
+          <div className="compact-row" style={{ marginBottom: 2 }}>
+            <span
+              style={{
+                fontSize: 10.5,
+                color: 'var(--brass-bright)',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 4,
+              }}
+            >
+              <Bot size={11} /> {lastDecision.model}
+            </span>
+            <span className="badge badge-sage">{lastDecision.decision.verdict}</span>
+          </div>
+          <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--ivory)' }}>
+            {lastDecision.decision.primaryCall}
+          </div>
+        </div>
+      )}
+
       {/* Quick Overlay Actions */}
       <div className="compact-row no-drag" style={{ gap: 6 }}>
         <div className="chip-row" style={{ gap: 4 }}>
@@ -348,6 +380,20 @@ export const CompactHud: React.FC<CompactHudProps> = ({
             <Minimize2 size={11} />
             Mini
           </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={isDeciding}
+            onClick={() =>
+              onRequestDecision(
+                hasOfferedCards ? 'draft' : liveBestTurnLine ? 'combat' : 'boss',
+              )
+            }
+            title="Ask custom spire-coach-sts2 Ollama model for a Codex-grounded call"
+          >
+            <Bot size={11} />
+            {isDeciding ? '...' : 'AI Call'}
+          </button>
           {isElectron && (
             <button
               type="button"
@@ -356,7 +402,6 @@ export const CompactHud: React.FC<CompactHudProps> = ({
               title={`Snap overlay to ${dock === 'right' ? 'Left' : 'Right'} edge`}
             >
               {dock === 'right' ? <PanelLeft size={11} /> : <PanelRight size={11} />}
-              {dock === 'right' ? 'Left' : 'Right'}
             </button>
           )}
         </div>

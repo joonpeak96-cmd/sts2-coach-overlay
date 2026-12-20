@@ -25,6 +25,11 @@ import {
   parseHistoryRun,
   parseSts2Save,
 } from './engine/saveParser';
+import {
+  buildSts2RagDecisionPrompt,
+  extractMentionedCodexFacts,
+  parseSts2DecisionResponse,
+} from './engine/sts2RagContext';
 import { evaluateCampfireDecision } from './engine/strategyEngine';
 import type { CodexEncounterStat, CodexScoreEntry, CodexSnapshot } from './types/codex';
 import type {
@@ -37,6 +42,8 @@ import type {
   RunHistoryRecord,
   RunState,
   ScreenScanMode,
+  Sts2DecisionReport,
+  Sts2DecisionType,
   WatcherBridgePayload,
 } from './types/run';
 import { createCodexIndex } from './utils/codexLookup';
@@ -121,12 +128,16 @@ export const App: React.FC = () => {
     baseUrl: 'http://127.0.0.1:11434',
     models: [],
     visionModel: 'qwen2.5vl:3b',
-    chatModel: 'qwen2.5:1.5b',
+    chatModel: 'spire-coach-sts2:latest',
+    customModelReady: false,
     error: null,
   });
   const [visionModel, setVisionModel] = useState<string>('qwen2.5vl:3b');
-  const [chatModel, setChatModel] = useState<string>('qwen2.5:1.5b');
+  const [chatModel, setChatModel] = useState<string>('spire-coach-sts2:latest');
   const [isStartingOllama, setIsStartingOllama] = useState<boolean>(false);
+  const [isBuildingCustomModel, setIsBuildingCustomModel] = useState<boolean>(false);
+  const [isDeciding, setIsDeciding] = useState<boolean>(false);
+  const [lastDecision, setLastDecision] = useState<Sts2DecisionReport | null>(null);
   const [isScanningScreen, setIsScanningScreen] = useState<boolean>(false);
   const [lastScan, setLastScan] = useState<OllamaScanReport | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
@@ -702,6 +713,122 @@ export const App: React.FC = () => {
     ],
   );
 
+  const handleBuildCustomModel = useCallback(
+    async (baseModel: string) => {
+      if (isBuildingCustomModel) return;
+      setIsBuildingCustomModel(true);
+      setScanError(null);
+      try {
+        let st: OllamaStatus | null = null;
+        if (window.spireCoach?.createCustomSts2Model) {
+          st = await window.spireCoach.createCustomSts2Model({ baseModel, numThread: 4 });
+        } else if (enableBridge) {
+          const res = await fetch('http://127.0.0.1:43821/api/ollama/create-sts2-model', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ baseModel, numThread: 4 }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Failed to build spire-coach-sts2');
+          st = data as OllamaStatus;
+        } else {
+          throw new Error('Launch Electron overlay or ?bridge=1 to build spire-coach-sts2 locally.');
+        }
+
+        if (st) {
+          setOllamaStatus(st);
+          setAiProvider('ollama');
+          setChatModel(st.chatModel);
+          setToast(`Custom STS2 Ollama model built & activated (${st.chatModel})`);
+        }
+      } catch (err) {
+        setScanError(err instanceof Error ? err.message : 'Failed to build custom STS2 model');
+      } finally {
+        setIsBuildingCustomModel(false);
+      }
+    },
+    [isBuildingCustomModel, enableBridge],
+  );
+
+  const handleRequestDecision = useCallback(
+    async (decisionType: Sts2DecisionType) => {
+      if (isDeciding) return;
+      setIsDeciding(true);
+      setScanError(null);
+      try {
+        let currentStatus = await refreshOllamaStatus();
+        if (!currentStatus?.available && aiProvider === 'ollama' && window.spireCoach?.startOllama) {
+          currentStatus = await window.spireCoach.startOllama();
+          if (currentStatus) setOllamaStatus(currentStatus);
+        }
+
+        const ragPrompt = buildSts2RagDecisionPrompt(decisionType, run, codex, {
+          offeredCards,
+          analysis,
+          draft,
+        });
+
+        const chosenModel =
+          currentStatus?.models.includes(chatModel)
+            ? chatModel
+            : currentStatus?.chatModel || chatModel;
+
+        let result: { model: string; latencyMs: number; rawContent: string };
+
+        if (window.spireCoach?.askSts2Decision) {
+          result = await window.spireCoach.askSts2Decision({
+            ragPrompt,
+            provider: aiProvider,
+            baseUrl: aiProvider === 'openai-compat' ? customBaseUrl : undefined,
+            model: chosenModel,
+          });
+        } else if (enableBridge) {
+          const res = await fetch('http://127.0.0.1:43821/api/ollama/decision', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              ragPrompt,
+              provider: aiProvider,
+              baseUrl: aiProvider === 'openai-compat' ? customBaseUrl : undefined,
+              model: chosenModel,
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'STS2 decision failed');
+          result = data;
+        } else {
+          throw new Error('Launch Electron overlay or ?bridge=1 to query spire-coach-sts2.');
+        }
+
+        const decision = parseSts2DecisionResponse(result.rawContent);
+        setLastDecision({
+          decisionType,
+          model: result.model,
+          latencyMs: result.latencyMs,
+          timestamp: new Date().toISOString(),
+          decision,
+        });
+      } catch (err) {
+        setScanError(err instanceof Error ? err.message : 'STS2 decision failed');
+      } finally {
+        setIsDeciding(false);
+      }
+    },
+    [
+      isDeciding,
+      refreshOllamaStatus,
+      aiProvider,
+      customBaseUrl,
+      run,
+      codex,
+      offeredCards,
+      analysis,
+      draft,
+      chatModel,
+      enableBridge,
+    ],
+  );
+
   const handleAskOllamaCoach = useCallback(
     async (question: string) => {
       if (isAskingCoach) return;
@@ -715,14 +842,23 @@ export const App: React.FC = () => {
         }
 
         const runContext = buildOllamaRunContext(run, codex, analysis, draft);
+        const ragFacts = extractMentionedCodexFacts(question, codex);
+        const groundedQuestion =
+          ragFacts.length > 0
+            ? `${question}\n\nVerified Spire Codex facts:\n${ragFacts.join('\n')}`
+            : question;
+        const chosenModel =
+          currentStatus?.models.includes(chatModel)
+            ? chatModel
+            : currentStatus?.chatModel || chatModel;
         let result: { model: string; latencyMs: number; answer: string };
 
         if (window.spireCoach?.askOllamaCoach) {
           result = await window.spireCoach.askOllamaCoach({
-            question,
+            question: groundedQuestion,
             provider: aiProvider,
             baseUrl: aiProvider === 'openai-compat' ? customBaseUrl : undefined,
-            model: chatModel,
+            model: chosenModel,
             runContext,
           });
         } else if (enableBridge) {
@@ -730,10 +866,10 @@ export const App: React.FC = () => {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              question,
+              question: groundedQuestion,
               provider: aiProvider,
               baseUrl: aiProvider === 'openai-compat' ? customBaseUrl : undefined,
-              model: chatModel,
+              model: chosenModel,
               runContext,
             }),
           });
@@ -915,6 +1051,9 @@ export const App: React.FC = () => {
           isScanning={isScanningScreen}
           lastScan={lastScan}
           scanError={scanError}
+          isDeciding={isDeciding}
+          lastDecision={lastDecision}
+          onRequestDecision={handleRequestDecision}
           onScanScreen={handleScanScreen}
           onSetMode={handleSetOverlayMode}
           onToggleDock={handleToggleDock}
@@ -1002,6 +1141,11 @@ export const App: React.FC = () => {
                 onRefreshStatus={refreshOllamaStatus}
                 onStartOllama={handleStartOllama}
                 isStartingOllama={isStartingOllama}
+                onBuildCustomModel={handleBuildCustomModel}
+                isBuildingCustomModel={isBuildingCustomModel}
+                isDeciding={isDeciding}
+                lastDecision={lastDecision}
+                onRequestDecision={handleRequestDecision}
                 isScanning={isScanningScreen}
                 lastScan={lastScan}
                 scanError={scanError}
